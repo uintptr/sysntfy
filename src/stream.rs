@@ -1,0 +1,286 @@
+//! Background subscription to the ntfy JSON stream.
+
+use std::{
+    io::{self, BufRead, BufReader},
+    sync::mpsc::{self, Receiver, SendError, Sender},
+    thread,
+    time::Duration,
+};
+
+use thiserror::Error;
+use ureq::Agent;
+
+use crate::{
+    config::Config,
+    message::{Event, Message},
+};
+
+/// Servers send a keepalive every 45 seconds by default, so two missed ones mean a dead link.
+const READ_TIMEOUT: Duration = Duration::from_secs(100);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+const LAST_RETRY: Duration = Duration::from_secs(60);
+
+/// What the subscription reports to the UI.
+#[derive(Debug, PartialEq)]
+pub enum StreamEvent {
+    /// The server is reachable. Repeated on every keepalive.
+    Online,
+    /// The connection failed; it is retried automatically.
+    Offline(String),
+    /// A message arrived.
+    Message(Box<Message>),
+}
+
+#[derive(Debug, Error)]
+enum StreamError {
+    #[error("access denied: check the token")]
+    Denied,
+    #[error("{0}")]
+    Http(#[from] ureq::Error),
+    #[error("connection lost: {0}")]
+    Io(#[from] io::Error),
+    #[error("connection closed by the server")]
+    Closed,
+    /// The UI dropped its receiver, so this subscription is obsolete.
+    #[error("subscription cancelled")]
+    Cancelled,
+}
+
+// `?` uses this to turn a failed `send` into `Cancelled`.
+impl From<SendError<StreamEvent>> for StreamError {
+    fn from(_: SendError<StreamEvent>) -> Self {
+        Self::Cancelled
+    }
+}
+
+/// Everything the background thread owns.
+struct Subscriber<F> {
+    agent: Agent,
+    config: Config,
+    since: Option<String>,
+    events: Sender<StreamEvent>,
+    wake: F,
+}
+
+fn stream_url(config: &Config, since: Option<&str>) -> String {
+    format!(
+        "{}/{}/json?since={}",
+        config.server,
+        config.topics.join(","),
+        since.unwrap_or("all")
+    )
+}
+
+impl<F> Subscriber<F>
+where
+    F: Fn(),
+{
+    fn report(&self, event: StreamEvent) -> Result<(), StreamError> {
+        self.events.send(event)?;
+        (self.wake)();
+        Ok(())
+    }
+
+    /// Forward events until the stream ends. It never returns `Ok`.
+    fn read_events<R>(&mut self, reader: R) -> Result<(), StreamError>
+    where
+        R: BufRead,
+    {
+        for line in reader.lines() {
+            match serde_json::from_str(&line?) {
+                Ok(Event::Open | Event::Keepalive) => self.report(StreamEvent::Online)?,
+                Ok(Event::Message(message)) => {
+                    self.since = Some(message.id.clone());
+                    self.report(StreamEvent::Message(message))?;
+                }
+                Ok(Event::Other) => {}
+                Err(error) => tracing::warn!("ignoring an unreadable event: {error}"),
+            }
+        }
+        Err(StreamError::Closed)
+    }
+
+    fn connect(&mut self) -> Result<(), StreamError> {
+        let mut request = self
+            .agent
+            .get(stream_url(&self.config, self.since.as_deref()));
+        if let Some(token) = &self.config.token {
+            request = request.header("Authorization", format!("Bearer {}", token.expose()));
+        }
+        let response = request.call().map_err(|error| match error {
+            ureq::Error::StatusCode(401 | 403) => StreamError::Denied,
+            other => StreamError::Http(other),
+        })?;
+        self.report(StreamEvent::Online)?;
+        self.read_events(BufReader::new(response.into_body().into_reader()))
+    }
+
+    fn run(mut self) {
+        let mut retry = FIRST_RETRY;
+        while let Err(error) = self.connect() {
+            retry = match error {
+                StreamError::Cancelled => return,
+                // The connection worked for a while, so start over with short delays.
+                StreamError::Io(_) | StreamError::Closed => FIRST_RETRY,
+                StreamError::Denied | StreamError::Http(_) => retry,
+            };
+            tracing::warn!("ntfy stream: {error}");
+            if self
+                .report(StreamEvent::Offline(error.to_string()))
+                .is_err()
+            {
+                return;
+            }
+            thread::sleep(retry);
+            retry = retry.saturating_mul(2).min(LAST_RETRY);
+        }
+    }
+}
+
+/// Subscribe to the configured topics on a background thread.
+///
+/// Dropping the returned receiver cancels the subscription: the thread notices the next time
+/// it has something to report, at the latest on the next keepalive.
+///
+/// # Arguments
+///
+/// * `config` - Server, topics, and token
+/// * `since` - Last message already received; `None` fetches everything the server still has
+/// * `wake` - Called after each event so the UI can process it
+///
+/// # Errors
+///
+/// Returns an error if the thread cannot be started.
+pub fn subscribe<F>(
+    config: Config,
+    since: Option<String>,
+    wake: F,
+) -> io::Result<Receiver<StreamEvent>>
+where
+    F: Fn() + Send + 'static,
+{
+    let (events, receiver) = mpsc::channel();
+    let agent = Agent::config_builder()
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_per_read(Some(READ_TIMEOUT))
+        .build()
+        .into();
+    let subscriber = Subscriber {
+        agent,
+        config,
+        since,
+        events,
+        wake,
+    };
+    thread::Builder::new()
+        .name("ntfy-stream".to_owned())
+        .spawn(move || subscriber.run())?;
+    Ok(receiver)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Write, net::TcpListener};
+
+    use super::*;
+
+    const MESSAGE: &str = r#"{"id":"m1","time":5,"event":"message","topic":"cron"}"#;
+
+    fn config(server: &str) -> Config {
+        Config::from_input(server, "cron,builds", "tk_test").unwrap()
+    }
+
+    #[test]
+    fn url_lists_topics_and_resume_point() {
+        let config = config("https://ntfy.example");
+
+        assert_eq!(
+            stream_url(&config, None),
+            "https://ntfy.example/cron,builds/json?since=all"
+        );
+        assert!(stream_url(&config, Some("m1")).ends_with("?since=m1"));
+    }
+
+    #[test]
+    fn skips_bad_lines_and_remembers_the_last_message() {
+        let (events, receiver) = mpsc::channel();
+        let mut subscriber = Subscriber {
+            agent: Agent::new_with_defaults(),
+            config: config("https://ntfy.example"),
+            since: None,
+            events,
+            wake: || {},
+        };
+        let input = format!("not json\n{{\"event\":\"keepalive\"}}\n{MESSAGE}\n");
+
+        let result = subscriber.read_events(input.as_bytes());
+
+        assert!(matches!(result, Err(StreamError::Closed)));
+        assert_eq!(subscriber.since.as_deref(), Some("m1"));
+        let reported: Vec<_> = receiver.try_iter().collect();
+        assert!(matches!(
+            reported.as_slice(),
+            [StreamEvent::Online, StreamEvent::Message(_)]
+        ));
+    }
+
+    #[test]
+    fn dropping_the_receiver_cancels() {
+        let (events, receiver) = mpsc::channel();
+        drop(receiver);
+        let mut subscriber = Subscriber {
+            agent: Agent::new_with_defaults(),
+            config: config("https://ntfy.example"),
+            since: None,
+            events,
+            wake: || {},
+        };
+
+        let result = subscriber.read_events(MESSAGE.as_bytes());
+
+        assert!(matches!(result, Err(StreamError::Cancelled)));
+    }
+
+    #[test]
+    fn authenticates_streams_and_resumes_after_a_disconnect() {
+        // A tiny local server stands in for ntfy: each connection gets one message.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let requests = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let head: Vec<String> = BufReader::new(socket.try_clone().unwrap())
+                    .lines()
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                requests.push(head.join("\n"));
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{MESSAGE}\n"
+                )
+                .unwrap();
+            }
+            requests
+        });
+
+        let events = subscribe(config(&server), None, || {}).unwrap();
+        let requests = requests.join().unwrap();
+
+        assert_eq!(events.recv().unwrap(), StreamEvent::Online);
+        assert!(matches!(events.recv().unwrap(), StreamEvent::Message(_)));
+        assert!(matches!(events.recv().unwrap(), StreamEvent::Offline(_)));
+        let [initial, resumed] = requests.as_slice() else {
+            panic!("expected two requests");
+        };
+        assert!(initial.starts_with("GET /cron,builds/json?since=all "));
+        assert!(
+            initial
+                .to_lowercase()
+                .contains("authorization: bearer tk_test")
+        );
+        assert!(resumed.starts_with("GET /cron,builds/json?since=m1 "));
+    }
+}

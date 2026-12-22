@@ -1,0 +1,58 @@
+[package]
+name = "sysntfy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Dock and menu bar client for ntfy notifications"
+
+[dependencies]
+anyhow = "1.0"
+directories = "6.0"
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "links"] }
+emojis = "0.9"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+secrecy = { version = "0.10", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "1.2"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["x11"] }
+x11rb = { version = "0.14", features = ["image", "randr"] }
+
+[lints.clippy]
+arithmetic_side_effects = "warn"
+# Correctness lints
+clone_on_ref_ptr = "warn"  # Avoid unnecessary clones of Arc/Rc
+# Code quality lints
+dbg_macro = "warn"  # Catch debug macros before commit
+exit = "warn"  # Prefer proper error handling over process::exit
+expect_used = "warn"
+filetype_is_file = "warn"  # Catch misuse of is_file()
+indexing_slicing = "warn"  # Prevent potential panics from indexing
+# Performance lints
+inefficient_to_string = "warn"  # Use more efficient string conversion
+large_enum_variant = "warn"  # Optimize enum memory layout
+lossy_float_literal = "warn"  # Catch precision loss in float literals
+manual_ok_or = "warn"  # Use ok_or_else for lazy evaluation
+mem_forget = "warn"  # Catch potential memory leaks
+missing_errors_doc = "allow"
+needless_pass_by_ref_mut = "warn"
+or_fun_call = "warn"  # Use unwrap_or_else instead of unwrap_or
+# Security-related lints
+panic = "warn"  # Avoid panics in production code
+pedantic = { level = "warn", priority = -1 }
+todo = "warn"  # Catch unfinished code before release
+unimplemented = "warn"  # Catch placeholder implementations
+unwrap_used = "warn"
+use_debug = "warn"  # Catch Debug formatting in production
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,327 @@
+//! Local message history and image cache, kept in SQLite.
+
+use std::{path::Path, time::Duration};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use thiserror::Error;
+
+use crate::message::{Message, URGENT_PRIORITY};
+
+/// How long another thread's write may delay ours before it is an error.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS messages (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        id       TEXT    NOT NULL UNIQUE,
+        time     INTEGER NOT NULL,
+        priority INTEGER NOT NULL,
+        read     INTEGER NOT NULL DEFAULT 0,
+        body     TEXT    NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS messages_by_time ON messages (time);
+    CREATE INDEX IF NOT EXISTS unread_messages ON messages (priority) WHERE read = 0;
+    CREATE TABLE IF NOT EXISTS images (
+        url   TEXT    PRIMARY KEY,
+        saved INTEGER NOT NULL,
+        data  BLOB    NOT NULL
+    );
+";
+
+/// Reasons a history operation can fail.
+#[derive(Debug, Error)]
+pub enum StoreError {
+    /// SQLite reported an error.
+    #[error("history database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    /// A stored message could not be converted to or from JSON.
+    #[error("invalid stored message: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// A message together with its read state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredMessage {
+    /// The message as received.
+    pub message: Message,
+    /// Whether the user has clicked it.
+    pub read: bool,
+}
+
+/// Summary of the unread messages, for the dock tile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unread {
+    /// Number of unread messages.
+    pub count: u32,
+    /// Whether at least one of them is urgent.
+    pub urgent: bool,
+}
+
+/// Connection to the history database.
+#[derive(Debug)]
+pub struct Store {
+    connection: Connection,
+}
+
+impl Store {
+    fn initialize(connection: Connection) -> Result<Self, StoreError> {
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        // WAL lets the image thread read while the UI thread writes.
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self { connection })
+    }
+
+    /// Open the database, creating it if needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the file cannot be opened.
+    pub fn open<P>(path: P) -> Result<Self, StoreError>
+    where
+        P: AsRef<Path>,
+    {
+        Self::initialize(Connection::open(path)?)
+    }
+
+    /// Add a message as unread. A message that is already stored is left untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError` if the message cannot be written.
+    pub fn insert(&self, message: &Message) -> Result<(), StoreError> {
+        self.connection
+            .prepare_cached(
+                "INSERT OR IGNORE INTO messages (id, time, priority, body) VALUES (?, ?, ?, ?)",
+            )?
+            .execute(params![
+                message.id,
+                message.time,
+                message.priority,
+                serde_json::to_string(message)?
+            ])?;
+        Ok(())
+    }
+
+    /// Mark one message as read.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the update fails.
+    pub fn mark_read<S>(&self, id: S) -> Result<(), StoreError>
+    where
+        S: AsRef<str>,
+    {
+        self.connection
+            .execute("UPDATE messages SET read = 1 WHERE id = ?", [id.as_ref()])?;
+        Ok(())
+    }
+
+    /// Mark every message as read.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the update fails.
+    pub fn mark_all_read(&self) -> Result<(), StoreError> {
+        self.connection
+            .execute("UPDATE messages SET read = 1 WHERE read = 0", [])?;
+        Ok(())
+    }
+
+    /// Count the unread messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the query fails.
+    pub fn unread(&self) -> Result<Unread, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(priority) >= ?, 0) FROM messages WHERE read = 0",
+            [URGENT_PRIORITY],
+            |row| {
+                Ok(Unread {
+                    count: row.get(0)?,
+                    urgent: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
+    /// Load the newest messages, newest first.
+    ///
+    /// # Arguments
+    ///
+    /// * `limit` - Maximum number of messages to return
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError` if the query fails or a stored message is corrupt.
+    pub fn recent(&self, limit: u32) -> Result<Vec<StoredMessage>, StoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT body, read FROM messages ORDER BY time DESC, sequence DESC LIMIT ?",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })?;
+        rows.map(|row| {
+            let (body, read) = row?;
+            Ok(StoredMessage {
+                message: serde_json::from_str(&body)?,
+                read,
+            })
+        })
+        .collect()
+    }
+
+    /// Identifier of the last message received, used to resume the stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the query fails.
+    pub fn latest_id(&self) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id FROM messages ORDER BY sequence DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Delete messages and cached images older than a point in time.
+    ///
+    /// # Arguments
+    ///
+    /// * `cutoff` - Unix time in seconds; anything older is deleted
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the deletion fails.
+    pub fn prune(&self, cutoff: i64) -> Result<(), StoreError> {
+        self.connection
+            .execute("DELETE FROM messages WHERE time < ?", [cutoff])?;
+        self.connection
+            .execute("DELETE FROM images WHERE saved < ?", [cutoff])?;
+        Ok(())
+    }
+
+    /// Look up the encoded bytes of a cached image.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the query fails.
+    pub fn image<S>(&self, url: S) -> Result<Option<Vec<u8>>, StoreError>
+    where
+        S: AsRef<str>,
+    {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT data FROM images WHERE url = ?",
+                [url.as_ref()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Cache the encoded bytes of an image.
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - Where the image came from
+    /// * `data` - Encoded image file
+    /// * `now` - Current Unix time in seconds, used to expire the entry
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the image cannot be written.
+    pub fn save_image<S>(&self, url: S, data: &[u8], now: i64) -> Result<(), StoreError>
+    where
+        S: AsRef<str>,
+    {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO images (url, saved, data) VALUES (?, ?, ?)",
+            params![url.as_ref(), now, data],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::tests::sample;
+
+    fn store_with(messages: &[Message]) -> Store {
+        let store = Store::initialize(Connection::open_in_memory().unwrap()).unwrap();
+        for message in messages {
+            store.insert(message).unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn counts_unread_and_reports_urgency() {
+        let store = store_with(&[sample("a", 1, 3), sample("b", 2, 5)]);
+        assert_eq!(
+            store.unread().unwrap(),
+            Unread {
+                count: 2,
+                urgent: true
+            }
+        );
+
+        store.mark_read("b").unwrap();
+        assert_eq!(
+            store.unread().unwrap(),
+            Unread {
+                count: 1,
+                urgent: false
+            }
+        );
+
+        store.mark_all_read().unwrap();
+        assert_eq!(store.unread().unwrap(), Unread::default());
+    }
+
+    #[test]
+    fn redelivered_message_stays_read() {
+        let store = store_with(&[sample("a", 1, 3)]);
+        store.mark_read("a").unwrap();
+
+        store.insert(&sample("a", 1, 3)).unwrap();
+
+        assert_eq!(store.unread().unwrap().count, 0);
+        assert_eq!(store.recent(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn recent_is_newest_first_and_limited() {
+        let store = store_with(&[sample("b", 2, 3), sample("a", 1, 3), sample("c", 2, 3)]);
+
+        let recent = store.recent(2).unwrap();
+
+        let ids: Vec<_> = recent.iter().map(|m| m.message.id.as_str()).collect();
+        assert_eq!(ids, ["c", "b"]);
+    }
+
+    #[test]
+    fn latest_id_follows_arrival_order() {
+        assert_eq!(store_with(&[]).latest_id().unwrap(), None);
+        let store = store_with(&[sample("new", 9, 3), sample("late", 1, 3)]);
+        assert_eq!(store.latest_id().unwrap().as_deref(), Some("late"));
+    }
+
+    #[test]
+    fn prune_removes_old_messages_and_images() {
+        let store = store_with(&[sample("old", 10, 3), sample("new", 20, 3)]);
+        store.save_image("https://old", b"1", 10).unwrap();
+        store.save_image("https://new", b"2", 20).unwrap();
+
+        store.prune(20).unwrap();
+
+        assert_eq!(store.recent(10).unwrap().len(), 1);
+        assert_eq!(store.image("https://old").unwrap(), None);
+        assert_eq!(store.image("https://new").unwrap().unwrap(), b"2");
+    }
+}
