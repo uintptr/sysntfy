@@ -16,7 +16,7 @@ use crate::{
     actions::ActionRunner,
     clock,
     config::Config,
-    dock::{Anchor, Dock, DockEvent},
+    dock::{self, Anchor, Dock, DockEvent},
     face::Face,
     history::{ConnectionStatus, HistoryPage, HistoryRequest},
     images::ImageLoader,
@@ -207,7 +207,7 @@ impl App {
             focused: false,
         };
         self.refresh();
-        let origin = anchor.popover_origin(WINDOW_SIZE, ctx.pixels_per_point());
+        let origin = anchor.popover_origin(WINDOW_SIZE, dock::screen_units_per_point(ctx));
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(origin));
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
     }
@@ -259,6 +259,7 @@ impl App {
             match event {
                 DockEvent::History(anchor) => self.toggle_window(ctx, Page::History, anchor),
                 DockEvent::Settings(anchor) => self.toggle_window(ctx, Page::Settings, anchor),
+                #[cfg(target_os = "linux")]
                 DockEvent::Closed => self.quit(ctx),
             }
         }

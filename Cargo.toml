@@ -25,6 +25,12 @@ ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 eframe = { version = "0.38", default-features = false, features = ["x11"] }
 x11rb = { version = "0.14", features = ["image", "randr"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSEvent", "NSScreen"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSGeometry", "NSThread"] }
+tray-icon = { version = "0.28", default-features = false }
+winit = { version = "0.30", default-features = false }
+
 [lints.clippy]
 arithmetic_side_effects = "warn"
 # Correctness lints

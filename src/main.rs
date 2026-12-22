@@ -17,6 +17,8 @@ use std::{fs::DirBuilder, io, os::unix::fs::DirBuilderExt, path::Path};
 
 use anyhow::{Context, Result, anyhow};
 use directories::ProjectDirs;
+#[cfg(target_os = "macos")]
+use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 
 use crate::app::{App, Paths};
 
@@ -36,6 +38,11 @@ fn main() -> Result<()> {
     };
     let options = eframe::NativeOptions {
         viewport: app::viewport(),
+        // Programs that live in the menu bar do not also appear in the macOS Dock.
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|builder| {
+            builder.with_activation_policy(ActivationPolicy::Accessory);
+        })),
         ..Default::default()
     };
     eframe::run_native(
