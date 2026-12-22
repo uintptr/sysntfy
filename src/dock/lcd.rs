@@ -1,5 +1,7 @@
 //! Draws the dock tile: a bell with the unread count below it, in the style of an LCD.
 
+use super::Face;
+
 /// Width and height of the tile in pixels. Window Maker tiles are 64 pixels with a border.
 pub const FACE_SIZE: u16 = 56;
 
@@ -13,9 +15,6 @@ const IDLE: Rgb = (40, 92, 90);
 const ACTIVE: Rgb = (64, 224, 208);
 const URGENT: Rgb = (255, 96, 72);
 const OFFLINE: Rgb = (96, 96, 96);
-
-/// Highest count that fits; larger ones are shown as "99+".
-const MAX_COUNT: u32 = 99;
 
 /// A monochrome picture: one string per row, with `#` for every lit dot.
 type Glyph = [&'static str];
@@ -46,17 +45,6 @@ const DIGIT_SPACING: u16 = 2;
 /// Distance between the left edges of neighboring digits.
 const DIGIT_ADVANCE: u16 = DIGIT_WIDTH * DIGIT_SCALE + DIGIT_SPACING;
 const DIGIT_TOP: u16 = FACE_SIZE - DIGIT_HEIGHT * DIGIT_SCALE - 4;
-
-/// What the tile shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Face {
-    /// Number of unread messages.
-    pub unread: u32,
-    /// Whether an unread message is urgent.
-    pub urgent: bool,
-    /// Whether the server is reachable.
-    pub online: bool,
-}
 
 /// The finished picture, as rows of pixels.
 pub struct Canvas {
@@ -99,14 +87,6 @@ fn digit_glyph(character: char) -> &'static Glyph {
             ".....", "..#..", "..#..", "#####", "..#..", "..#..", ".....",
         ],
         _ => &[],
-    }
-}
-
-fn count_label(unread: u32) -> String {
-    if unread > MAX_COUNT {
-        format!("{MAX_COUNT}+")
-    } else {
-        unread.to_string()
     }
 }
 
@@ -176,7 +156,7 @@ impl Face {
         let color = self.color();
         canvas.draw(BELL, BELL_SCALE, (BELL_LEFT, BELL_TOP), color);
 
-        let label = count_label(self.unread);
+        let label = self.count_label();
         let label_width = label
             .chars()
             .fold(0_u16, |width, _| width.saturating_add(DIGIT_ADVANCE))
@@ -213,13 +193,6 @@ mod tests {
         assert_eq!(face(0, false, true).color(), IDLE);
         assert_eq!(face(3, false, true).color(), ACTIVE);
         assert_eq!(face(3, true, true).color(), URGENT);
-    }
-
-    #[test]
-    fn large_counts_are_capped() {
-        assert_eq!(count_label(0), "0");
-        assert_eq!(count_label(99), "99");
-        assert_eq!(count_label(100), "99+");
     }
 
     #[test]

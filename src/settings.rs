@@ -1,10 +1,11 @@
 //! The settings page: server, topics, and token.
 
-use eframe::egui::{Align, Color32, Layout, TextEdit, Ui};
+use eframe::egui::{Align, Id, Layout, ScrollArea, TextEdit, Ui};
 
-use crate::config::Config;
-
-const ERROR_COLOR: Color32 = Color32::from_rgb(224, 82, 60);
+use crate::{
+    config::{Config, TopicLine},
+    widgets::{ALERT_COLOR, TRASH_SIZE, trash_button},
+};
 
 /// What the user asked for on the settings page.
 #[derive(Debug)]
@@ -21,9 +22,59 @@ pub enum SettingsRequest {
 #[derive(Default)]
 pub struct SettingsForm {
     server: String,
-    topics: String,
+    topics: Vec<TopicLine>,
     token: String,
     error: Option<String>,
+}
+
+fn show_field(ui: &mut Ui, label: &str, field: TextEdit<'_>) {
+    let label = ui.label(label);
+    ui.add(field.desired_width(f32::INFINITY))
+        .labelled_by(label.id);
+    ui.add_space(8.0);
+}
+
+fn topic_field_id(index: usize) -> Id {
+    Id::unique(("settings-topic", index))
+}
+
+/// Draw one line per topic, and always at least one.
+fn show_topics(ui: &mut Ui, topics: &mut Vec<TopicLine>) {
+    ui.label("Topics");
+    ui.weak("Uncheck a topic to ignore its new messages for now.");
+    let mut removed = None;
+    for (index, topic) in topics.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut topic.enabled, "")
+                .on_hover_text("Show new messages from this topic");
+            let width = ui.available_width() - TRASH_SIZE.x - ui.spacing().item_spacing.x;
+            let ignored_color = (!topic.enabled).then(|| ui.visuals().weak_text_color());
+            ui.add(
+                TextEdit::singleline(&mut topic.name)
+                    .id(topic_field_id(index))
+                    .hint_text("Topic name")
+                    .text_color_opt(ignored_color)
+                    .desired_width(width),
+            );
+            if trash_button(ui).clicked() {
+                removed = Some(index);
+            }
+        });
+    }
+    if let Some(index) = removed {
+        topics.remove(index);
+    }
+    let added = ui.button("Add topic").clicked();
+    if added {
+        ui.memory_mut(|memory| memory.request_focus(topic_field_id(topics.len())));
+    }
+    if added || topics.is_empty() {
+        topics.push(TopicLine {
+            name: String::new(),
+            enabled: true,
+        });
+    }
+    ui.add_space(8.0);
 }
 
 impl SettingsForm {
@@ -31,7 +82,7 @@ impl SettingsForm {
     pub fn new(config: &Config) -> Self {
         Self {
             server: config.server.clone(),
-            topics: config.topics.join(", "),
+            topics: config.topic_lines(),
             token: config
                 .token
                 .as_ref()
@@ -53,33 +104,7 @@ impl SettingsForm {
         self.error = Some(error.as_ref().to_owned());
     }
 
-    /// Draw the page.
-    ///
-    /// # Returns
-    ///
-    /// What the user clicked in this frame, if anything.
-    pub fn show(&mut self, ui: &mut Ui) -> Option<SettingsRequest> {
-        ui.heading("Settings");
-        ui.add_space(8.0);
-        for (label, hint, text, secret) in [
-            ("Server", "https://ntfy.sh", &mut self.server, false),
-            ("Topics", "cron, builds", &mut self.topics, false),
-            ("Access token (optional)", "tk_...", &mut self.token, true),
-        ] {
-            let label = ui.label(label);
-            ui.add(
-                TextEdit::singleline(text)
-                    .hint_text(hint)
-                    .password(secret)
-                    .desired_width(f32::INFINITY),
-            )
-            .labelled_by(label.id);
-            ui.add_space(8.0);
-        }
-        if let Some(error) = &self.error {
-            ui.colored_label(ERROR_COLOR, error);
-        }
-
+    fn show_buttons(&mut self, ui: &mut Ui) -> Option<SettingsRequest> {
         let mut request = None;
         ui.horizontal(|ui| {
             if ui.button("Save").clicked() {
@@ -98,5 +123,88 @@ impl SettingsForm {
             });
         });
         request
+    }
+
+    /// Draw the page.
+    ///
+    /// # Returns
+    ///
+    /// What the user clicked in this frame, if anything.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<SettingsRequest> {
+        ScrollArea::vertical()
+            .show(ui, |ui| {
+                ui.heading("Settings");
+                ui.add_space(8.0);
+                let server = TextEdit::singleline(&mut self.server).hint_text("https://ntfy.sh");
+                show_field(ui, "Server", server);
+                show_topics(ui, &mut self.topics);
+                let token = TextEdit::singleline(&mut self.token)
+                    .hint_text("tk_...")
+                    .password(true);
+                show_field(ui, "Access token (optional)", token);
+                if let Some(error) = &self.error {
+                    ui.colored_label(ALERT_COLOR, error);
+                }
+                self.show_buttons(ui)
+            })
+            .inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Context, Event, Key, Modifiers, RawInput};
+
+    use super::*;
+    use crate::config::tests::line;
+
+    /// Press keys one after another on a form with two topics, and return the resulting lines.
+    fn press(keys: &[Key]) -> Vec<TopicLine> {
+        let config = Config::from_input("https://ntfy.sh", &[line("cron, builds")], "").unwrap();
+        let mut form = SettingsForm::new(&config);
+        let ctx = Context::default();
+        let mut frame = |events| {
+            let input = RawInput {
+                events,
+                ..RawInput::default()
+            };
+            ctx.run_ui(input, |ui| {
+                form.show(ui);
+            })
+            .drop_without_applying_deltas();
+        };
+        frame(Vec::new());
+        for key in keys {
+            for pressed in [true, false] {
+                frame(vec![Event::Key {
+                    key: *key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+        form.topics
+    }
+
+    #[test]
+    fn checkbox_ignores_only_its_own_topic() {
+        // The focus moves from the server to the checkbox of the first topic.
+        let topics = press(&[Key::Tab, Key::Tab, Key::Space]);
+
+        let ignored = TopicLine {
+            enabled: false,
+            ..line("cron")
+        };
+        assert_eq!(topics, [ignored, line("builds")]);
+    }
+
+    #[test]
+    fn trash_can_removes_only_its_own_topic() {
+        // After the checkbox come the name and the trash can of the first topic.
+        let topics = press(&[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Space]);
+
+        assert_eq!(topics, [line("builds")]);
     }
 }

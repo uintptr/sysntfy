@@ -16,8 +16,7 @@ use crate::{
     actions::ActionRunner,
     clock,
     config::Config,
-    dock::{self, Anchor, Dock, DockEvent},
-    face::Face,
+    dock::{self, Anchor, Dock, DockEvent, Face},
     history::{ConnectionStatus, HistoryPage, HistoryRequest},
     images::ImageLoader,
     settings::{SettingsForm, SettingsRequest},
@@ -81,7 +80,7 @@ pub struct App {
 
 /// Describe the popover window.
 pub fn viewport() -> ViewportBuilder {
-    ViewportBuilder::default()
+    let viewport = ViewportBuilder::default()
         .with_title("sysntfy")
         .with_app_id("sysntfy-window")
         .with_inner_size(WINDOW_SIZE)
@@ -89,7 +88,14 @@ pub fn viewport() -> ViewportBuilder {
         .with_decorations(false)
         .with_taskbar(false)
         .with_window_type(X11WindowType::Utility)
-        .with_visible(false)
+        .with_visible(false);
+    if cfg!(target_os = "macos") {
+        // macOS often refuses to bring a menu bar program to the front, which would open the
+        // window behind the ones of the active program. Floating windows are above those.
+        viewport.with_always_on_top()
+    } else {
+        viewport
+    }
 }
 
 /// Create a callback that makes egui call [`eframe::App::logic`] from any thread.
@@ -246,6 +252,9 @@ impl App {
             match event {
                 StreamEvent::Online => self.status = ConnectionStatus::Online,
                 StreamEvent::Offline(reason) => self.status = ConnectionStatus::Offline(reason),
+                StreamEvent::Message(message) if self.config.ignores(&message.topic) => {
+                    log_failure(self.store.discard(&message));
+                }
                 StreamEvent::Message(message) => log_failure(self.store.insert(&message)),
             }
         }
@@ -269,6 +278,7 @@ impl App {
         let read = match request {
             HistoryRequest::MarkRead(id) => self.store.mark_read(id),
             HistoryRequest::MarkAllRead => self.store.mark_all_read(),
+            HistoryRequest::Delete(id) => self.store.delete(id),
             HistoryRequest::OpenUrl { id, url } => {
                 ctx.open_url(OpenUrl::new_tab(url));
                 self.store.mark_read(id)

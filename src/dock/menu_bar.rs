@@ -7,19 +7,18 @@ use objc2_app_kit::{NSEvent, NSScreen};
 use objc2_foundation::MainThreadMarker;
 use thiserror::Error;
 use tray_icon::{
-    BadIcon, Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     dpi::{LogicalPosition, LogicalSize},
 };
 
-use super::{Anchor, DockEvent};
-use crate::face::{FACE_SIZE, Face};
+use super::{Anchor, DockEvent, Face, menu_bar_icon};
 
 /// Reasons the menu bar icon can fail.
 #[derive(Debug, Error)]
 pub enum DockError {
-    /// The picture was rejected.
-    #[error("cannot draw the menu bar icon: {0}")]
-    Icon(#[from] BadIcon),
+    /// macOS cannot read the logo.
+    #[error("cannot draw the menu bar icon")]
+    Logo,
     /// macOS refused the icon.
     #[error("cannot show the menu bar icon: {0}")]
     Tray(#[from] tray_icon::Error),
@@ -82,13 +81,12 @@ fn anchor(icon: tray_icon::Rect) -> Option<Anchor> {
     })
 }
 
-fn draw(face: Face) -> Result<Icon, BadIcon> {
-    let pixels = face
-        .render()
-        .pixels()
-        .flat_map(|(_, _, (red, green, blue))| [red, green, blue, u8::MAX])
-        .collect();
-    Icon::from_rgba(pixels, FACE_SIZE.into(), FACE_SIZE.into())
+fn tooltip(face: Face) -> String {
+    match face {
+        Face { online: false, .. } => "ntfy: offline".to_owned(),
+        Face { unread: 0, .. } => "ntfy: no unread messages".to_owned(),
+        Face { .. } => format!("ntfy: {} unread", face.count_label()),
+    }
 }
 
 /// Handle to the menu bar icon. Dropping it removes the icon.
@@ -132,11 +130,25 @@ impl Dock {
                 MouseButton::Middle => {}
             }
         }));
-        let face = Face::default();
-        Ok(Self {
-            icon: TrayIconBuilder::new().with_icon(draw(face)?).build()?,
-            face: Cell::new(face),
-        })
+        let dock = Self {
+            icon: TrayIconBuilder::new().build()?,
+            face: Cell::default(),
+        };
+        dock.paint(Face::default())?;
+        Ok(dock)
+    }
+
+    fn paint(&self, face: Face) -> Result<(), DockError> {
+        let picture = menu_bar_icon::draw(face).ok_or(DockError::Logo)?;
+        if let Some(main_thread) = MainThreadMarker::new()
+            && let Some(item) = self.icon.ns_status_item()
+            && let Some(button) = item.button(main_thread)
+        {
+            button.setImage(Some(&picture));
+        }
+        // This also makes tray-icon resize the area that senses clicks to the new picture.
+        self.icon.set_tooltip(Some(tooltip(face)))?;
+        Ok(())
     }
 
     /// Change what the icon shows. Nothing is redrawn if the face is unchanged.
@@ -146,7 +158,7 @@ impl Dock {
     /// Returns `DockError` if macOS refuses the picture.
     pub fn show(&self, face: Face) -> Result<(), DockError> {
         if self.face.replace(face) != face {
-            self.icon.set_icon(Some(draw(face)?))?;
+            self.paint(face)?;
         }
         Ok(())
     }
@@ -192,7 +204,15 @@ mod tests {
     }
 
     #[test]
-    fn every_face_is_a_valid_icon() {
-        assert!(draw(Face::default()).is_ok());
+    fn tooltip_describes_the_most_important_state() {
+        let face = |unread, online| Face {
+            unread,
+            urgent: false,
+            online,
+        };
+
+        assert_eq!(tooltip(face(3, false)), "ntfy: offline");
+        assert_eq!(tooltip(face(0, true)), "ntfy: no unread messages");
+        assert_eq!(tooltip(face(100, true)), "ntfy: 99+ unread");
     }
 }

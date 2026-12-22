@@ -5,13 +5,13 @@ mod app;
 mod clock;
 mod config;
 mod dock;
-mod face;
 mod history;
 mod images;
 mod message;
 mod settings;
 mod store;
 mod stream;
+mod widgets;
 
 use std::{fs::DirBuilder, io, os::unix::fs::DirBuilderExt, path::Path};
 

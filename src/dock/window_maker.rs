@@ -29,8 +29,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use super::{Anchor, DockEvent};
-use crate::face::{FACE_SIZE, Face};
+use super::{Anchor, DockEvent, Face, lcd::FACE_SIZE};
 
 const LEFT_BUTTON: u8 = 1;
 const RIGHT_BUTTON: u8 = 3;

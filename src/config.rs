@@ -54,6 +54,15 @@ impl Serialize for Token {
     }
 }
 
+/// A line of the topic list in the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicLine {
+    /// Name typed by the user.
+    pub name: String,
+    /// Whether to show messages from this topic, rather than ignore them.
+    pub enabled: bool,
+}
+
 /// Connection settings for one ntfy server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,6 +71,9 @@ pub struct Config {
     pub server: String,
     /// Topics to subscribe to.
     pub topics: Vec<String>,
+    /// Topics among `topics` whose messages are discarded for now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
     /// Access token for protected topics.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<Token>,
@@ -72,6 +84,7 @@ impl Default for Config {
         Self {
             server: "https://ntfy.sh".to_owned(),
             topics: Vec::new(),
+            ignored: Vec::new(),
             token: None,
         }
     }
@@ -102,13 +115,14 @@ impl Config {
     /// # Arguments
     ///
     /// * `server` - Server URL; surrounding spaces and trailing slashes are removed
-    /// * `topics` - Topic names separated by commas or whitespace; duplicates are dropped
+    /// * `topics` - Topic names; blank lines and duplicates are dropped, and a line may hold
+    ///   several names separated by commas or whitespace
     /// * `token` - Access token; blank means no token
     ///
     /// # Errors
     ///
     /// Returns `ConfigError::InvalidServer` or `ConfigError::InvalidTopic` on bad input.
-    pub fn from_input<S>(server: S, topics: S, token: S) -> Result<Self, ConfigError>
+    pub fn from_input<S>(server: S, topics: &[TopicLine], token: S) -> Result<Self, ConfigError>
     where
         S: AsRef<str>,
     {
@@ -121,17 +135,24 @@ impl Config {
             return Err(ConfigError::InvalidServer);
         }
 
-        let mut unique_topics: Vec<String> = Vec::new();
-        for topic in topics
-            .as_ref()
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .filter(|topic| !topic.is_empty())
-        {
-            if !is_valid_topic(topic) {
-                return Err(ConfigError::InvalidTopic(topic.to_owned()));
-            }
-            if !unique_topics.iter().any(|known| known == topic) {
+        let mut unique_topics: Vec<String> = Vec::with_capacity(topics.len());
+        let mut ignored = Vec::new();
+        for line in topics {
+            for topic in line
+                .name
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|topic| !topic.is_empty())
+            {
+                if !is_valid_topic(topic) {
+                    return Err(ConfigError::InvalidTopic(topic.to_owned()));
+                }
+                if unique_topics.iter().any(|known| known == topic) {
+                    continue;
+                }
                 unique_topics.push(topic.to_owned());
+                if !line.enabled {
+                    ignored.push(topic.to_owned());
+                }
             }
         }
 
@@ -139,8 +160,29 @@ impl Config {
         Ok(Self {
             server: server.to_owned(),
             topics: unique_topics,
+            ignored,
             token: (!token.is_empty()).then(|| Token(SecretString::from(token))),
         })
+    }
+
+    /// Whether messages from a topic are to be discarded.
+    pub fn ignores<S>(&self, topic: S) -> bool
+    where
+        S: AsRef<str>,
+    {
+        let topic = topic.as_ref();
+        self.ignored.iter().any(|ignored| ignored == topic)
+    }
+
+    /// The topics as lines to edit in the settings.
+    pub fn topic_lines(&self) -> Vec<TopicLine> {
+        self.topics
+            .iter()
+            .map(|topic| TopicLine {
+                name: topic.clone(),
+                enabled: !self.ignores(topic),
+            })
+            .collect()
     }
 
     /// Load the configuration, or return the default if the file does not exist.
@@ -191,13 +233,25 @@ impl Config {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// Build an enabled topic line for tests.
+    pub fn line(name: &str) -> TopicLine {
+        TopicLine {
+            name: name.to_owned(),
+            enabled: true,
+        }
+    }
 
     #[test]
     fn normalizes_user_input() {
-        let config =
-            Config::from_input(" https://ntfy.example/ ", "cron, builds cron", " ").unwrap();
+        let config = Config::from_input(
+            " https://ntfy.example/ ",
+            &[line("cron, builds cron"), line(" "), line("cron")],
+            " ",
+        )
+        .unwrap();
 
         assert_eq!(config.server, "https://ntfy.example");
         assert_eq!(config.topics, ["cron", "builds"]);
@@ -207,14 +261,14 @@ mod tests {
     #[test]
     fn rejects_bad_servers_and_topics() {
         for server in ["", "ntfy.sh", "ftp://ntfy.sh", "https://", "https://a b"] {
-            let result = Config::from_input(server, "cron", "");
+            let result = Config::from_input(server, &[line("cron")], "");
             assert!(
                 matches!(result, Err(ConfigError::InvalidServer)),
                 "{server}"
             );
         }
         for topic in ["a/b", "caf\u{e9}", &"x".repeat(65)] {
-            let result = Config::from_input("https://ntfy.sh", topic, "");
+            let result = Config::from_input("https://ntfy.sh", &[line(topic)], "");
             assert!(
                 matches!(result, Err(ConfigError::InvalidTopic(_))),
                 "{topic}"
@@ -224,20 +278,37 @@ mod tests {
 
     #[test]
     fn debug_output_hides_the_token() {
-        let config = Config::from_input("https://ntfy.sh", "cron", "tk_secret").unwrap();
+        let config = Config::from_input("https://ntfy.sh", &[line("cron")], "tk_secret").unwrap();
 
         assert!(!format!("{config:?}").contains("tk_secret"));
     }
 
     #[test]
     fn toml_round_trip_keeps_every_field() {
-        let config = Config::from_input("https://ntfy.sh", "a b", "tk_secret").unwrap();
+        let topics = [
+            line("a"),
+            TopicLine {
+                enabled: false,
+                ..line("b")
+            },
+        ];
+        let config = Config::from_input("https://ntfy.sh", &topics, "tk_secret").unwrap();
 
         let restored: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
 
         assert_eq!(restored.server, config.server);
-        assert_eq!(restored.topics, config.topics);
+        assert_eq!(restored.topics, ["a", "b"]);
+        assert_eq!(restored.topic_lines(), topics);
+        assert!(!restored.ignores("a"));
+        assert!(restored.ignores("b"));
         assert_eq!(restored.token.unwrap().expose(), "tk_secret");
+    }
+
+    #[test]
+    fn files_from_before_ignored_topics_still_load() {
+        let config: Config = toml::from_str("topics = [\"cron\"]").unwrap();
+
+        assert_eq!(config.topic_lines(), [line("cron")]);
     }
 
     #[cfg(unix)]
@@ -248,7 +319,7 @@ mod tests {
         let path = directory.join("config.toml");
 
         assert_eq!(Config::load(&path).unwrap().topics, Vec::<String>::new());
-        let config = Config::from_input("https://ntfy.sh", "cron", "tk_secret").unwrap();
+        let config = Config::from_input("https://ntfy.sh", &[line("cron")], "tk_secret").unwrap();
         config.save(&path).unwrap();
         config.save(&path).unwrap();
 

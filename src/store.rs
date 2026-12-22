@@ -103,6 +103,23 @@ impl Store {
         Ok(())
     }
 
+    /// Remember a message without keeping it, as if it had been stored and deleted.
+    ///
+    /// This way, a message from an ignored topic does not arrive again once the topic is enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the row cannot be written.
+    pub fn discard(&self, message: &Message) -> Result<(), StoreError> {
+        self.connection
+            .prepare_cached(
+                "INSERT OR IGNORE INTO messages (id, time, priority, read, body)
+                 VALUES (?, ?, ?, 1, '')",
+            )?
+            .execute(params![message.id, message.time, message.priority])?;
+        Ok(())
+    }
+
     /// Mark one message as read.
     ///
     /// # Errors
@@ -125,6 +142,25 @@ impl Store {
     pub fn mark_all_read(&self) -> Result<(), StoreError> {
         self.connection
             .execute("UPDATE messages SET read = 1 WHERE read = 0", [])?;
+        Ok(())
+    }
+
+    /// Delete one message.
+    ///
+    /// Its content is erased, but an empty row stays until [`Store::prune`] removes it. The row
+    /// stops the server from delivering the message again, and keeps [`Store::latest_id`] right.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the update fails.
+    pub fn delete<S>(&self, id: S) -> Result<(), StoreError>
+    where
+        S: AsRef<str>,
+    {
+        self.connection.execute(
+            "UPDATE messages SET read = 1, body = '' WHERE id = ?",
+            [id.as_ref()],
+        )?;
         Ok(())
     }
 
@@ -157,7 +193,8 @@ impl Store {
     /// Returns `StoreError` if the query fails or a stored message is corrupt.
     pub fn recent(&self, limit: u32) -> Result<Vec<StoredMessage>, StoreError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT body, read FROM messages ORDER BY time DESC, sequence DESC LIMIT ?",
+            "SELECT body, read FROM messages WHERE body != ''
+             ORDER BY time DESC, sequence DESC LIMIT ?",
         )?;
         let rows = statement.query_map([limit], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
@@ -293,6 +330,39 @@ mod tests {
 
         assert_eq!(store.unread().unwrap().count, 0);
         assert_eq!(store.recent(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deleted_message_does_not_come_back() {
+        let store = store_with(&[sample("a", 1, 3), sample("b", 2, 5)]);
+
+        store.delete("b").unwrap();
+        store.insert(&sample("b", 2, 5)).unwrap();
+
+        let recent = store.recent(10).unwrap();
+        let ids: Vec<_> = recent.iter().map(|m| m.message.id.as_str()).collect();
+        assert_eq!(ids, ["a"]);
+        assert_eq!(
+            store.unread().unwrap(),
+            Unread {
+                count: 1,
+                urgent: false
+            }
+        );
+        assert_eq!(store.latest_id().unwrap().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn discarded_message_never_shows_up_but_moves_the_resume_point() {
+        let store = store_with(&[sample("a", 1, 3)]);
+
+        store.discard(&sample("b", 2, 5)).unwrap();
+        store.insert(&sample("b", 2, 5)).unwrap();
+        store.discard(&sample("a", 1, 3)).unwrap();
+
+        assert_eq!(store.recent(10).unwrap().len(), 1);
+        assert_eq!(store.unread().unwrap().count, 1);
+        assert_eq!(store.latest_id().unwrap().as_deref(), Some("b"));
     }
 
     #[test]

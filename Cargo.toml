@@ -8,7 +8,7 @@ description = "Dock and menu bar client for ntfy notifications"
 [dependencies]
 anyhow = "1.0"
 directories = "6.0"
-eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "links"] }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "system_fonts"] }
 emojis = "0.9"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -26,10 +26,35 @@ eframe = { version = "0.38", default-features = false, features = ["x11"] }
 x11rb = { version = "0.14", features = ["image", "randr"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSEvent", "NSScreen"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSGeometry", "NSThread"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSEnumerator", "NSGeometry", "NSString", "NSThread"] }
 tray-icon = { version = "0.28", default-features = false }
 winit = { version = "0.30", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-app-kit]
+version = "0.3"
+default-features = false
+features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSAttributedString",
+    "NSBezierPath",
+    "NSButton",
+    "NSColor",
+    "NSControl",
+    "NSEvent",
+    "NSFont",
+    "NSGraphics",
+    "NSImage",
+    "NSResponder",
+    "NSScreen",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSStringDrawing",
+    "NSView",
+]
 
 [lints.clippy]
 arithmetic_side_effects = "warn"

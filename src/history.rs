@@ -1,8 +1,8 @@
 //! The history page: a scrolling list of message cards.
 
 use eframe::egui::{
-    Align, Button, Color32, CornerRadius, Frame, Image, Label, Layout, Margin, Panel, RichText,
-    ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, vec2,
+    Align, Align2, Button, Color32, CornerRadius, Frame, Image, Label, Layout, Margin, Panel,
+    RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 use crate::{
@@ -11,13 +11,13 @@ use crate::{
     images::ImageLoader,
     message::{Action, HttpAction, Message, is_web_url},
     store::StoredMessage,
+    widgets::{ALERT_COLOR, TRASH_SIZE, trash_button},
 };
 
 const ICON_SIZE: Vec2 = Vec2::splat(32.0);
 const MAX_PICTURE_HEIGHT: f32 = 240.0;
-/// Accent colors that match the dock tile and are readable on light and dark backgrounds.
+/// Accent color that matches the dock tile and is readable on light and dark backgrounds.
 const UNREAD_COLOR: Color32 = Color32::from_rgb(32, 160, 150);
-const URGENT_COLOR: Color32 = Color32::from_rgb(224, 82, 60);
 
 /// State of the connection to the server.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +39,8 @@ pub enum HistoryRequest {
     MarkRead(String),
     /// Mark every message as read.
     MarkAllRead,
+    /// Delete one message.
+    Delete(String),
     /// Open a URL from the message with this identifier.
     OpenUrl {
         /// Message identifier.
@@ -94,7 +96,7 @@ fn show_status(ui: &mut Ui, status: &ConnectionStatus) {
             ui.weak("Connecting...");
         }
         ConnectionStatus::Offline(reason) => {
-            ui.colored_label(URGENT_COLOR, format!("Offline: {reason}"));
+            ui.colored_label(ALERT_COLOR, format!("Offline: {reason}"));
         }
     }
 }
@@ -194,7 +196,7 @@ fn show_buttons(ui: &mut Ui, message: &Message, actions: &ActionRunner) -> Optio
         }
     });
     if let Some(failure) = failure {
-        ui.colored_label(URGENT_COLOR, failure);
+        ui.colored_label(ALERT_COLOR, failure);
     }
     request
 }
@@ -208,7 +210,7 @@ fn show_card(
     let StoredMessage { message, read } = stored;
     let accent = match (read, message.is_urgent()) {
         (true, _) => ui.visuals().widgets.noninteractive.bg_stroke.color,
-        (false, true) => URGENT_COLOR,
+        (false, true) => ALERT_COLOR,
         (false, false) => UNREAD_COLOR,
     };
     let mut request = None;
@@ -243,7 +245,21 @@ fn show_card(
                         let bounds = vec2(ui.available_width(), MAX_PICTURE_HEIGHT);
                         ui.add(Image::new(texture).max_size(bounds).shrink_to_fit());
                     }
-                    request = show_buttons(ui, message, actions);
+                    // Leave room for the trash can, which sits in the bottom-right corner.
+                    let corner_x = ui.max_rect().right();
+                    let buttons = ui.scope(|ui| {
+                        ui.set_max_width(
+                            ui.available_width() - TRASH_SIZE.x - ui.spacing().item_spacing.x,
+                        );
+                        show_buttons(ui, message, actions)
+                    });
+                    request = buttons.inner;
+                    let corner = pos2(corner_x, buttons.response.rect.bottom());
+                    let area = Align2::RIGHT_BOTTOM.anchor_size(corner, TRASH_SIZE);
+                    let delete = ui.scope_builder(UiBuilder::new().max_rect(area), trash_button);
+                    if delete.inner.clicked() {
+                        request = Some(HistoryRequest::Delete(message.id.clone()));
+                    }
                 });
         },
     );
@@ -278,5 +294,62 @@ impl HistoryPage<'_> {
                 }
             });
         request
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+
+    use super::*;
+    use crate::{message::tests::sample, store::Store};
+
+    /// Draw one unread card and click at an offset from its bottom-right corner.
+    fn click_card(offset: Vec2) -> Option<HistoryRequest> {
+        let stored = StoredMessage {
+            message: sample("a", 1, 3),
+            read: false,
+        };
+        let mut images = ImageLoader::spawn(Store::open(":memory:").unwrap(), || {}).unwrap();
+        let actions = ActionRunner::new();
+        let ctx = Context::default();
+        let mut corner = Pos2::ZERO;
+        let mut frame = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                events,
+                ..RawInput::default()
+            };
+            let mut request = None;
+            ctx.run_ui(input, |ui| {
+                request = show_card(ui, &stored, &mut images, &actions);
+                corner = ui.min_rect().right_bottom();
+            })
+            .drop_without_applying_deltas();
+            (request, corner)
+        };
+        // The first frame only measures the card, because egui needs to know what is clickable.
+        let (_, corner) = frame(Vec::new());
+        let pos = pos2(corner.x + offset.x, corner.y + offset.y);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos), button(true)]);
+        frame(vec![button(false)]).0
+    }
+
+    #[test]
+    fn trash_can_deletes_and_the_rest_of_the_card_marks_as_read() {
+        assert_eq!(
+            click_card(vec2(-20.0, -20.0)),
+            Some(HistoryRequest::Delete("a".to_owned()))
+        );
+        assert_eq!(
+            click_card(vec2(-100.0, -20.0)),
+            Some(HistoryRequest::MarkRead("a".to_owned()))
+        );
     }
 }

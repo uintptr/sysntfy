@@ -184,11 +184,12 @@ mod tests {
     use std::{io::Write, net::TcpListener};
 
     use super::*;
+    use crate::config::tests::line;
 
     const MESSAGE: &str = r#"{"id":"m1","time":5,"event":"message","topic":"cron"}"#;
 
     fn config(server: &str) -> Config {
-        Config::from_input(server, "cron,builds", "tk_test").unwrap()
+        Config::from_input(server, &[line("cron,builds")], "tk_test").unwrap()
     }
 
     #[test]
