@@ -12,10 +12,7 @@ permissions:
 
 jobs:
   check:
-    strategy:
-      matrix:
-        runner: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - run: rustup component add clippy rustfmt
@@ -26,21 +23,8 @@ jobs:
   build:
     strategy:
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-          - target: x86_64-apple-darwin
-            runner: macos-latest
-          # A program only runs on a glibc at least as new as the one it was built with, so the
-          # Linux builds use an older Debian than the runners.
-          - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
-            container: rust:1-bookworm
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-24.04
-            container: rust:1-bookworm
-    runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
     env:
       TARGET: ${{ matrix.target }}
     steps:
