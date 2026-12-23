@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  # A single job, because GitHub may not find a Mac for each of several jobs, and then gives up.
+  build:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -19,32 +20,26 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-
-  build:
-    strategy:
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: macos-latest
-    env:
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup target add "$TARGET"
-      - run: cargo build --locked --release --target "$TARGET"
-      # The program contains the ntfy icon, whose license must come with it.
+      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - run: >
-          tar -czf "sysntfy-$TARGET.tar.gz"
-          -C "$PWD/target/$TARGET/release" sysntfy
-          -C "$PWD/assets" ntfy-LICENSE
+          cargo build --locked --release
+          --target x86_64-apple-darwin --target aarch64-apple-darwin
+      # The program contains the ntfy icon, whose license must come with it.
+      - run: |
+          for target in x86_64-apple-darwin aarch64-apple-darwin; do
+            tar -czf "sysntfy-$target.tar.gz" \
+              -C "$PWD/target/$target/release" sysntfy \
+              -C "$PWD/assets" ntfy-LICENSE
+          done
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
+          name: archives
           path: sysntfy-*.tar.gz
           if-no-files-found: error
 
   release:
     if: github.event_name == 'push'
-    needs: [check, build]
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -52,8 +47,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          name: archives
           path: dist
-          merge-multiple: true
       - name: Publish a release if this version has none
         env:
           GH_TOKEN: ${{ github.token }}
