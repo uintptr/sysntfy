@@ -5,7 +5,7 @@ use std::{path::Path, time::Duration};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
-use crate::message::{Message, URGENT_PRIORITY};
+use super::message::{Message, URGENT_PRIORITY};
 
 /// How long another thread's write may delay ours before it is an error.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,7 +66,7 @@ pub struct Store {
 impl Store {
     fn initialize(connection: Connection) -> Result<Self, StoreError> {
         connection.busy_timeout(BUSY_TIMEOUT)?;
-        // WAL lets the image thread read while the UI thread writes.
+        // WAL lets the image thread read while the main thread writes.
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.execute_batch(SCHEMA)?;
         Ok(Self { connection })
@@ -287,7 +287,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::tests::sample;
+    use crate::backend::message::tests::sample;
 
     fn store_with(messages: &[Message]) -> Store {
         let store = Store::initialize(Connection::open_in_memory().unwrap()).unwrap();

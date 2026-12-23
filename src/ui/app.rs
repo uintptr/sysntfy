@@ -1,37 +1,33 @@
-//! Application state: connects the stream, the history, the dock tile, and the window.
+//! The popover window: connects the session, the dock tile, and the pages.
 
 use std::{
-    path::PathBuf,
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result};
 use eframe::egui::{
-    CentralPanel, Context, Frame, Key, OpenUrl, Ui, Vec2, ViewportBuilder, ViewportCommand,
-    Visuals, X11WindowType, vec2,
+    CentralPanel, Context, Frame, Key, OpenUrl, Ui, ViewportBuilder, ViewportCommand, Visuals,
+    X11WindowType,
 };
 
 use crate::{
-    actions::{ActionRunner, RequestButton},
-    clock,
-    config::Config,
-    dock::{self, Anchor, Dock, DockEvent, Face},
-    history::{ConnectionStatus, HistoryPage, HistoryRequest},
-    images::ImageLoader,
+    backend::{ConnectionStatus, Paths, Session},
+    dock::{Anchor, Dock, DockEvent, Face},
+};
+
+use super::{
+    history::{self, HistoryRequest},
     settings::{SettingsForm, SettingsRequest},
-    store::{Store, StoredMessage, Unread},
-    stream::{self, StreamEvent},
+    textures::Textures,
     theme,
 };
 
-const WINDOW_SIZE: Vec2 = vec2(440.0, 640.0);
+/// Width and height in egui points.
+const WINDOW_SIZE: [f32; 2] = [440.0, 640.0];
 const WINDOW_MARGIN: i8 = 14;
 /// Only macOS gets round corners, because other systems may not support transparent windows.
 const WINDOW_RADIUS: u8 = if cfg!(target_os = "macos") { 12 } else { 0 };
-const HISTORY_SECONDS: i64 = 30 * 24 * 60 * 60;
-/// Messages loaded at first, and added by each "Show older messages".
-const PAGE_LENGTH: u32 = 100;
 /// Clicking the tile also takes the focus away from the window. A click this soon after the
 /// window hid itself was meant to close it, not to open it again.
 const REOPEN_DELAY: Duration = Duration::from_millis(300);
@@ -54,28 +50,12 @@ enum WindowState {
     Visible { since: Instant, focused: bool },
 }
 
-/// Files used by the program.
-pub struct Paths {
-    /// Configuration file.
-    pub config: PathBuf,
-    /// History database.
-    pub database: PathBuf,
-}
-
 /// The application, owned by the UI thread.
 pub struct App {
-    config_path: PathBuf,
-    config: Config,
-    store: Store,
+    session: Session,
     dock: Dock,
     dock_events: Receiver<DockEvent>,
-    stream: Option<Receiver<StreamEvent>>,
-    status: ConnectionStatus,
-    unread: Unread,
-    messages: Vec<StoredMessage>,
-    limit: u32,
-    images: ImageLoader,
-    actions: ActionRunner,
+    textures: Textures,
     form: SettingsForm,
     page: Page,
     window: WindowState,
@@ -102,23 +82,18 @@ pub fn viewport() -> ViewportBuilder {
     }
 }
 
-/// Create a callback that makes egui call [`eframe::App::logic`] from any thread.
-fn waker(ctx: &Context) -> impl Fn() + Send + 'static {
-    let ctx = ctx.clone();
-    move || ctx.request_repaint()
-}
-
-fn log_failure<E>(result: Result<(), E>)
-where
-    E: std::fmt::Display,
-{
-    if let Err(error) = result {
-        tracing::error!("{error}");
+/// Units of an [`Anchor`] per egui point.
+fn anchor_units_per_point(ctx: &Context) -> f32 {
+    if cfg!(target_os = "macos") {
+        // `AppKit` already hides the pixel density of each display, so only egui's zoom remains.
+        ctx.zoom_factor()
+    } else {
+        ctx.pixels_per_point()
     }
 }
 
 impl App {
-    /// Load the configuration and history, and start the background threads.
+    /// Open the session, and show the dock tile.
     ///
     /// # Arguments
     ///
@@ -129,20 +104,15 @@ impl App {
     ///
     /// Returns an error if the configuration, database, or dock tile is unusable.
     pub fn new(ctx: &Context, paths: Paths) -> Result<Self> {
-        let config = Config::load(&paths.config)
-            .with_context(|| format!("loading {}", paths.config.display()))?;
-        let open_store = || {
-            Store::open(&paths.database)
-                .with_context(|| format!("opening {}", paths.database.display()))
-        };
-        let store = open_store()?;
-        let images = ImageLoader::spawn(open_store()?, waker(ctx))?;
+        // A repaint makes egui call `logic` below, from any thread and even while hidden.
+        let wake = ctx.clone();
+        let session = Session::open(paths, move || wake.request_repaint())?;
 
         let (dock_sender, dock_events) = mpsc::channel();
-        let wake = waker(ctx);
+        let wake = ctx.clone();
         let dock = Dock::spawn(move |event| {
             if dock_sender.send(event).is_ok() {
-                wake();
+                wake.request_repaint();
             }
         })
         .context("creating the dock tile")?;
@@ -151,75 +121,44 @@ impl App {
         ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
         theme::apply(ctx);
 
-        let mut app = Self {
-            config_path: paths.config,
-            form: SettingsForm::new(&config),
-            config,
-            store,
+        let app = Self {
+            textures: Textures::new(&session)?,
+            form: SettingsForm::new(session.config()),
+            session,
             dock,
             dock_events,
-            stream: None,
-            status: ConnectionStatus::NoTopics,
-            unread: Unread::default(),
-            messages: Vec::new(),
-            limit: PAGE_LENGTH,
-            images,
-            actions: ActionRunner::new(),
             page: Page::History,
             window: WindowState::Hidden { since: None },
             quitting: false,
         };
-        app.subscribe(ctx)?;
-        app.refresh();
+        app.update_dock();
         Ok(app)
     }
 
-    /// Replace the subscription. Dropping the old receiver ends the old thread.
-    fn subscribe(&mut self, ctx: &Context) -> Result<()> {
-        if self.config.topics.is_empty() {
-            self.stream = None;
-            self.status = ConnectionStatus::NoTopics;
-            return Ok(());
+    fn update_dock(&self) {
+        let unread = self.session.unread();
+        let face = Face {
+            unread: unread.count,
+            urgent: unread.urgent,
+            online: *self.session.status() == ConnectionStatus::Online,
+        };
+        if let Err(error) = self.dock.show(face) {
+            tracing::error!("{error}");
         }
-        let since = self.store.latest_id()?;
-        self.stream = Some(stream::subscribe(self.config.clone(), since, waker(ctx))?);
-        self.status = ConnectionStatus::Connecting;
-        Ok(())
-    }
-
-    /// Drop expired messages, then bring the tile and the visible list up to date.
-    fn refresh(&mut self) {
-        log_failure(
-            self.store
-                .prune(clock::now().saturating_sub(HISTORY_SECONDS)),
-        );
-        match self.store.unread() {
-            Ok(unread) => self.unread = unread,
-            Err(error) => tracing::error!("{error}"),
-        }
-        if matches!(self.window, WindowState::Visible { .. }) {
-            match self.store.recent(self.limit) {
-                Ok(messages) => self.messages = messages,
-                Err(error) => tracing::error!("{error}"),
-            }
-        }
-        log_failure(self.dock.show(Face {
-            unread: self.unread.count,
-            urgent: self.unread.urgent,
-            online: self.status == ConnectionStatus::Online,
-        }));
     }
 
     fn show_window(&mut self, ctx: &Context, page: Page, anchor: Anchor) {
         self.page = page;
-        self.limit = PAGE_LENGTH;
         self.window = WindowState::Visible {
             since: Instant::now(),
             focused: false,
         };
-        self.refresh();
-        let origin = anchor.popover_origin(WINDOW_SIZE, dock::screen_units_per_point(ctx));
-        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(origin));
+        self.session.load_history();
+        let scale = anchor_units_per_point(ctx);
+        let origin = anchor
+            .popover_origin(WINDOW_SIZE.map(|side| side * scale))
+            .map(|position| position / scale);
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(origin.into()));
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
     }
 
@@ -227,9 +166,8 @@ impl App {
         self.window = WindowState::Hidden {
             since: Some(Instant::now()),
         };
-        self.messages = Vec::new();
-        self.images.clear();
-        self.actions.forget_deletions();
+        self.session.unload_history();
+        self.textures.clear();
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
 
@@ -250,25 +188,6 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
-    fn handle_stream(&mut self) {
-        let Some(stream) = &self.stream else { return };
-        let mut changed = false;
-        for event in stream.try_iter() {
-            changed = true;
-            match event {
-                StreamEvent::Online => self.status = ConnectionStatus::Online,
-                StreamEvent::Offline(reason) => self.status = ConnectionStatus::Offline(reason),
-                StreamEvent::Message(message) if self.config.ignores(&message.topic) => {
-                    log_failure(self.store.discard(&message));
-                }
-                StreamEvent::Message(message) => log_failure(self.store.insert(&message)),
-            }
-        }
-        if changed {
-            self.refresh();
-        }
-    }
-
     fn handle_dock(&mut self, ctx: &Context) {
         while let Ok(event) = self.dock_events.try_recv() {
             match event {
@@ -281,56 +200,34 @@ impl App {
     }
 
     fn handle_history(&mut self, ctx: &Context, request: HistoryRequest) {
-        let read = match request {
-            HistoryRequest::MarkRead(id) => self.store.mark_read(id),
-            HistoryRequest::MarkAllRead => self.store.mark_all_read(),
-            HistoryRequest::Delete(id) => {
-                let mut messages = self.messages.iter().map(|stored| &stored.message);
-                if let Some(message) = messages.find(|message| message.id == id) {
-                    self.actions.delete(&self.config, message, waker(ctx));
-                }
-                self.store.delete(id)
-            }
+        match request {
+            HistoryRequest::MarkRead(id) => self.session.mark_read(id),
+            HistoryRequest::MarkAllRead => self.session.mark_all_read(),
+            HistoryRequest::Delete(id) => self.session.delete(id),
             HistoryRequest::OpenUrl { id, url } => {
                 ctx.open_url(OpenUrl::new_tab(url));
-                self.store.mark_read(id)
+                self.session.mark_read(id);
             }
             HistoryRequest::Copy { id, text } => {
                 ctx.copy_text(text);
-                self.store.mark_read(id)
+                self.session.mark_read(id);
             }
-            HistoryRequest::Send { id, index, action } => {
-                let key = (id.clone(), RequestButton::Answer(index));
-                self.actions.run(key, action, waker(ctx));
-                self.store.mark_read(id)
-            }
-            HistoryRequest::ShowOlder => {
-                self.limit = self.limit.saturating_add(PAGE_LENGTH);
-                Ok(())
-            }
-            HistoryRequest::OpenSettings => {
-                self.page = Page::Settings;
-                Ok(())
-            }
-        };
-        log_failure(read);
-        self.refresh();
+            HistoryRequest::Send { id, index } => self.session.answer(id, index),
+            HistoryRequest::ShowOlder => self.session.load_older(),
+            HistoryRequest::OpenSettings => self.page = Page::Settings,
+        }
+        self.update_dock();
     }
 
     fn handle_settings(&mut self, ctx: &Context, request: SettingsRequest) {
         match request {
             SettingsRequest::Save(config) => {
-                if let Err(error) = config.save(&self.config_path) {
-                    self.form.set_error(error.to_string());
-                    return;
-                }
-                self.config = config;
-                if let Err(error) = self.subscribe(ctx) {
+                if let Err(error) = self.session.save_config(config) {
                     self.form.set_error(error.to_string());
                     return;
                 }
                 self.page = Page::History;
-                self.refresh();
+                self.update_dock();
             }
             SettingsRequest::Cancel => self.hide_window(ctx),
             SettingsRequest::Quit => {
@@ -338,10 +235,11 @@ impl App {
                 return;
             }
         }
-        self.form = SettingsForm::new(&self.config);
+        self.form = SettingsForm::new(self.session.config());
     }
 
-    /// Obtain the focus for a new window, hide it on Escape, and hide the history when the user clicks elsewhere.
+    /// Obtain the focus for a new window, hide it on Escape, and hide the history when the user
+    /// clicks elsewhere.
     ///
     /// The settings stay open so that a token can be copied from another window.
     fn track_focus(&mut self, ctx: &Context) {
@@ -378,8 +276,8 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.hide_window(ctx);
         }
-        self.actions.poll();
-        self.handle_stream();
+        self.session.poll();
+        self.update_dock();
         self.handle_dock(ctx);
     }
 
@@ -394,7 +292,7 @@ impl eframe::App for App {
             return;
         }
         self.track_focus(&ctx);
-        self.images.poll(&ctx);
+        self.textures.poll(&ctx);
         let frame = Frame::central_panel(ui.style())
             .inner_margin(WINDOW_MARGIN)
             .corner_radius(WINDOW_RADIUS);
@@ -402,15 +300,8 @@ impl eframe::App for App {
             .frame(frame)
             .show(ui, |ui| match self.page {
                 Page::History => {
-                    let page = HistoryPage {
-                        messages: &self.messages,
-                        unread: self.unread.count,
-                        has_older: self.messages.len() >= self.limit as usize,
-                        status: &self.status,
-                        images: &mut self.images,
-                        actions: &self.actions,
-                    };
-                    if let Some(request) = page.show(ui) {
+                    let request = history::show(ui, &self.session, &mut self.textures);
+                    if let Some(request) = request {
                         self.handle_history(&ctx, request);
                     }
                 }

@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
-const DAY: i64 = 24 * HOUR;
+/// Seconds in a day.
+pub const DAY: i64 = 24 * HOUR;
 
 /// Current Unix time in seconds.
 pub fn now() -> i64 {

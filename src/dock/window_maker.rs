@@ -10,7 +10,6 @@ use std::{
     thread,
 };
 
-use eframe::egui::{Context, Pos2, Rect, Vec2, pos2, vec2};
 use thiserror::Error;
 use x11rb::{
     COPY_DEPTH_FROM_PARENT,
@@ -29,7 +28,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use super::{Anchor, DockEvent, Face, lcd::FACE_SIZE};
+use super::{Anchor, Area, DockEvent, Face, lcd::FACE_SIZE};
 
 const LEFT_BUTTON: u8 = 1;
 const RIGHT_BUTTON: u8 = 3;
@@ -66,36 +65,27 @@ pub enum DockError {
     Io(#[from] io::Error),
 }
 
-/// Screen units of an [`Anchor`] per egui point. X11 measures in physical pixels.
-pub fn screen_units_per_point(ctx: &Context) -> f32 {
-    ctx.pixels_per_point()
-}
-
 impl Anchor {
     /// Choose the top-left corner of a window next to the tile, inside the same monitor.
     ///
     /// # Arguments
     ///
-    /// * `size` - Size of the window in egui points
-    /// * `scale` - Result of [`screen_units_per_point`]
+    /// * `size` - Width and height of the window, in physical pixels
     ///
     /// # Returns
     ///
-    /// The corner in egui points
-    pub fn popover_origin(&self, size: Vec2, scale: f32) -> Pos2 {
-        let (width, height) = (size.x * scale, size.y * scale);
-        let x = if self.tile.center().x < self.monitor.center().x {
-            self.tile.right()
+    /// The horizontal and vertical position, in physical pixels
+    pub fn popover_origin(&self, [width, height]: [f32; 2]) -> [f32; 2] {
+        let (tile, monitor) = (self.tile, self.monitor);
+        // Twice the centers, which compare like the centers themselves.
+        let x = if tile.left + tile.right < monitor.left + monitor.right {
+            tile.right
         } else {
-            self.tile.left() - width
+            tile.left - width
         };
         // `f32::clamp` panics if the window is taller than the monitor; `min` then `max` does not.
-        let y = self
-            .tile
-            .top()
-            .min(self.monitor.bottom() - height)
-            .max(self.monitor.top());
-        pos2(x / scale, y / scale)
+        let y = tile.top.min(monitor.bottom - height).max(monitor.top);
+        [x, y]
     }
 }
 
@@ -126,7 +116,7 @@ impl Tile {
     }
 
     /// Find the monitor under a point, falling back to a zero-sized one at that point.
-    fn monitor_at(&self, point: Pos2) -> Result<Rect, DockError> {
+    fn monitor_at(&self, point: [f32; 2]) -> Result<Area, DockError> {
         let reply = self
             .connection
             .randr_get_monitors(self.root, true)?
@@ -135,24 +125,22 @@ impl Tile {
             .monitors
             .iter()
             .map(|monitor| {
-                Rect::from_min_size(
-                    pos2(monitor.x.into(), monitor.y.into()),
-                    vec2(monitor.width.into(), monitor.height.into()),
+                Area::new(
+                    [monitor.x.into(), monitor.y.into()],
+                    [monitor.width.into(), monitor.height.into()],
                 )
             })
             .find(|monitor| monitor.contains(point))
-            .unwrap_or_else(|| Rect::from_min_max(point, point)))
+            .unwrap_or_else(|| Area::new(point, [0.0, 0.0])))
     }
 
     fn anchor(&self, click: &ButtonPressEvent) -> Result<Anchor, DockError> {
-        let origin = pos2(
-            f32::from(click.root_x) - f32::from(click.event_x),
-            f32::from(click.root_y) - f32::from(click.event_y),
-        );
-        let tile = Rect::from_min_size(origin, Vec2::splat(FACE_SIZE.into()));
+        let left = f32::from(click.root_x) - f32::from(click.event_x);
+        let top = f32::from(click.root_y) - f32::from(click.event_y);
+        let side = f32::from(FACE_SIZE);
         Ok(Anchor {
-            tile,
-            monitor: self.monitor_at(tile.center())?,
+            tile: Area::new([left, top], [side, side]),
+            monitor: self.monitor_at([left + side / 2.0, top + side / 2.0])?,
         })
     }
 
@@ -328,43 +316,23 @@ impl Dock {
 mod tests {
     use super::*;
 
-    const POPOVER: Vec2 = vec2(400.0, 600.0);
-
-    fn anchor(tile_x: f32, tile_y: f32) -> Anchor {
-        Anchor {
-            tile: Rect::from_min_size(pos2(tile_x, tile_y), Vec2::splat(56.0)),
-            monitor: Rect::from_min_size(pos2(1920.0, 0.0), vec2(1920.0, 1080.0)),
-        }
+    fn popover_origin(tile: [f32; 2], height: f32) -> [f32; 2] {
+        let anchor = Anchor {
+            tile: Area::new(tile, [56.0, 56.0]),
+            monitor: Area::new([1920.0, 0.0], [1920.0, 1080.0]),
+        };
+        anchor.popover_origin([400.0, height])
     }
 
     #[test]
     fn popover_opens_toward_the_middle_of_the_monitor() {
-        assert_eq!(
-            anchor(1924.0, 100.0).popover_origin(POPOVER, 1.0),
-            pos2(1980.0, 100.0)
-        );
-        assert_eq!(
-            anchor(3780.0, 100.0).popover_origin(POPOVER, 1.0),
-            pos2(3380.0, 100.0)
-        );
-    }
-
-    #[test]
-    fn popover_accounts_for_the_display_scale() {
-        // At 2x, the 400x600 window covers 800x1200 pixels, which is taller than the monitor.
-        let origin = anchor(3780.0, 100.0).popover_origin(POPOVER, 2.0);
-
-        assert_eq!(origin, pos2(1490.0, 0.0));
+        assert_eq!(popover_origin([1924.0, 100.0], 600.0), [1980.0, 100.0]);
+        assert_eq!(popover_origin([3780.0, 100.0], 600.0), [3380.0, 100.0]);
     }
 
     #[test]
     fn popover_stays_inside_the_monitor() {
-        assert_eq!(anchor(1924.0, 1000.0).popover_origin(POPOVER, 1.0).y, 480.0);
-        assert_eq!(
-            anchor(1924.0, 0.0)
-                .popover_origin(vec2(400.0, 2000.0), 1.0)
-                .y,
-            0.0
-        );
+        assert_eq!(popover_origin([1924.0, 1000.0], 600.0), [1980.0, 480.0]);
+        assert_eq!(popover_origin([1924.0, 0.0], 2000.0), [1980.0, 0.0]);
     }
 }

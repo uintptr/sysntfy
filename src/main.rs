@@ -1,27 +1,19 @@
-//! Dock tile client for ntfy notifications.
+//! Desktop client for ntfy notifications.
+//!
+//! * `backend` - Messages, settings, and the connection to the server, without any user interface
+//! * `dock` - The native menu bar icon or dock tile
+//! * `ui` - The window, which shows a `backend` session
 
-mod actions;
-mod app;
-mod clock;
-mod config;
+mod backend;
 mod dock;
-mod history;
-mod images;
-mod message;
-mod settings;
-mod store;
-mod stream;
-mod theme;
-mod widgets;
+mod ui;
 
 use std::{fs::DirBuilder, io, os::unix::fs::DirBuilderExt, path::Path};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use directories::ProjectDirs;
-#[cfg(target_os = "macos")]
-use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 
-use crate::app::{App, Paths};
+use crate::backend::Paths;
 
 /// Create a directory that other users of this computer cannot read.
 fn create_private_directory(path: &Path) -> io::Result<()> {
@@ -33,27 +25,8 @@ fn main() -> Result<()> {
     let directories = ProjectDirs::from("", "", "sysntfy").context("no home directory")?;
     let data = directories.data_dir();
     create_private_directory(data).with_context(|| format!("creating {}", data.display()))?;
-    let paths = Paths {
+    ui::run(Paths {
         config: directories.config_dir().join("config.toml"),
         database: data.join("history.db"),
-    };
-    let options = eframe::NativeOptions {
-        viewport: app::viewport(),
-        // Programs that live in the menu bar do not also appear in the macOS Dock.
-        #[cfg(target_os = "macos")]
-        event_loop_builder: Some(Box::new(|builder| {
-            builder.with_activation_policy(ActivationPolicy::Accessory);
-        })),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "sysntfy",
-        options,
-        Box::new(|creation| {
-            // `{:#}` includes the whole chain of causes, like a chained Python traceback.
-            let app = App::new(&creation.egui_ctx, paths).map_err(|error| format!("{error:#}"))?;
-            Ok(Box::new(app))
-        }),
-    )
-    .map_err(|error| anyhow!("{error}"))
+    })
 }

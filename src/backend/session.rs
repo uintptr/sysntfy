@@ -1,0 +1,509 @@
+//! The state of the program and its rules, as seen by a user interface.
+
+use std::{fmt::Display, path::PathBuf, sync::Arc, sync::mpsc::Receiver};
+
+use anyhow::{Context, Result};
+use image::RgbaImage;
+
+use super::{
+    actions::{ActionRunner, ActionStatus, RequestButton},
+    clock,
+    config::Config,
+    images::ImageLoader,
+    message::Message,
+    store::{Store, StoredMessage, Unread},
+    stream::{self, StreamEvent},
+};
+
+/// Messages older than this are deleted from the history.
+pub const HISTORY_DAYS: i64 = 30;
+/// Messages loaded at first, and added by each [`Session::load_older`].
+const PAGE_LENGTH: u32 = 100;
+
+/// Files used by the program.
+pub struct Paths {
+    /// Configuration file.
+    pub config: PathBuf,
+    /// History database.
+    pub database: PathBuf,
+}
+
+/// State of the connection to the server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConnectionStatus {
+    /// Nothing to connect to yet.
+    NoTopics,
+    /// The first connection attempt is in progress.
+    Connecting,
+    /// Messages are being received.
+    Online,
+    /// The connection failed, with the reason.
+    Offline(String),
+}
+
+/// Receives, stores, and answers messages.
+///
+/// The slow work happens on background threads. They call the `wake` function given to
+/// [`Session::open`] when there is something new, and [`Session::poll`] then collects it.
+pub struct Session {
+    paths: Paths,
+    // `Arc<dyn Fn()>` is a shared pointer to a function that is only known at run time.
+    wake: Arc<dyn Fn() + Send + Sync>,
+    config: Config,
+    store: Store,
+    stream: Option<Receiver<StreamEvent>>,
+    status: ConnectionStatus,
+    unread: Unread,
+    messages: Vec<StoredMessage>,
+    /// How many messages to load: none while the history is not on screen.
+    limit: u32,
+    actions: ActionRunner,
+}
+
+/// Log a failure that the user can do nothing about.
+fn logged<T, E>(result: Result<T, E>) -> Option<T>
+where
+    E: Display,
+{
+    result.inspect_err(|error| tracing::error!("{error}")).ok()
+}
+
+fn open_store(paths: &Paths) -> Result<Store> {
+    Store::open(&paths.database).with_context(|| format!("opening {}", paths.database.display()))
+}
+
+impl Session {
+    /// Load the configuration and the history, and connect to the server.
+    ///
+    /// # Arguments
+    ///
+    /// * `paths` - Files to use
+    /// * `wake` - Called from other threads when [`Session::poll`] has something to collect
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration or the database is unusable.
+    pub fn open<F>(paths: Paths, wake: F) -> Result<Self>
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let config = Config::load(&paths.config)
+            .with_context(|| format!("loading {}", paths.config.display()))?;
+        let store = open_store(&paths)?;
+        let mut session = Self {
+            paths,
+            wake: Arc::new(wake),
+            config,
+            store,
+            stream: None,
+            status: ConnectionStatus::NoTopics,
+            unread: Unread::default(),
+            messages: Vec::new(),
+            limit: 0,
+            actions: ActionRunner::new(),
+        };
+        session.subscribe()?;
+        session.refresh();
+        Ok(session)
+    }
+
+    // `use<>` says that the returned function does not borrow the session.
+    fn waker(&self) -> impl Fn() + Send + use<> {
+        let wake = Arc::clone(&self.wake);
+        move || wake()
+    }
+
+    /// Replace the subscription. Dropping the old receiver ends the old thread.
+    fn subscribe(&mut self) -> Result<()> {
+        if self.config.topics.is_empty() {
+            self.stream = None;
+            self.status = ConnectionStatus::NoTopics;
+            return Ok(());
+        }
+        let since = self.store.latest_id()?;
+        let events = stream::subscribe(self.config.clone(), since, self.waker())?;
+        self.stream = Some(events);
+        self.status = ConnectionStatus::Connecting;
+        Ok(())
+    }
+
+    /// Drop expired messages, then bring the unread count and the loaded messages up to date.
+    fn refresh(&mut self) {
+        let cutoff = clock::now().saturating_sub(HISTORY_DAYS * clock::DAY);
+        logged(self.store.prune(cutoff));
+        if let Some(unread) = logged(self.store.unread()) {
+            self.unread = unread;
+        }
+        if let Some(messages) = logged(self.store.recent(self.limit)) {
+            self.messages = messages;
+        }
+    }
+
+    fn loaded(&self, id: &str) -> Option<&Message> {
+        self.messages
+            .iter()
+            .map(|stored| &stored.message)
+            .find(|message| message.id == id)
+    }
+
+    /// Collect what the background threads have done. Call it after every wake-up.
+    pub fn poll(&mut self) {
+        self.actions.poll();
+        let Some(stream) = &self.stream else { return };
+        let mut changed = false;
+        for event in stream.try_iter() {
+            changed = true;
+            match event {
+                StreamEvent::Online => self.status = ConnectionStatus::Online,
+                StreamEvent::Offline(reason) => self.status = ConnectionStatus::Offline(reason),
+                StreamEvent::Message(message) => {
+                    logged(if self.config.ignores(&message.topic) {
+                        self.store.discard(&message)
+                    } else {
+                        self.store.insert(&message)
+                    });
+                }
+            }
+        }
+        if changed {
+            self.refresh();
+        }
+    }
+
+    /// The configuration in use.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Save a new configuration, and reconnect with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be written, which leaves the old configuration in use,
+    /// or if the connection cannot be started.
+    pub fn save_config(&mut self, config: Config) -> Result<()> {
+        config.save(&self.paths.config)?;
+        self.config = config;
+        self.subscribe()
+    }
+
+    /// State of the connection to the server.
+    pub fn status(&self) -> &ConnectionStatus {
+        &self.status
+    }
+
+    /// Summary of the unread messages, including ones that are not loaded.
+    pub fn unread(&self) -> Unread {
+        self.unread
+    }
+
+    /// The loaded messages, newest first.
+    pub fn messages(&self) -> &[StoredMessage] {
+        &self.messages
+    }
+
+    /// Whether [`Session::load_older`] may find more messages.
+    pub fn has_older(&self) -> bool {
+        self.messages.len() >= self.limit as usize
+    }
+
+    /// Load the newest messages, and keep them up to date until [`Session::unload_history`].
+    pub fn load_history(&mut self) {
+        self.limit = PAGE_LENGTH;
+        self.refresh();
+    }
+
+    /// Load more messages.
+    pub fn load_older(&mut self) {
+        self.limit = self.limit.saturating_add(PAGE_LENGTH);
+        self.refresh();
+    }
+
+    /// Free the loaded messages, and forget the failed deletion that the user has now seen.
+    pub fn unload_history(&mut self) {
+        self.limit = 0;
+        self.messages = Vec::new();
+        self.actions.forget_deletions();
+    }
+
+    /// Mark one message as read.
+    pub fn mark_read<S>(&mut self, id: S)
+    where
+        S: AsRef<str>,
+    {
+        logged(self.store.mark_read(id));
+        self.refresh();
+    }
+
+    /// Mark every message as read.
+    pub fn mark_all_read(&mut self) {
+        logged(self.store.mark_all_read());
+        self.refresh();
+    }
+
+    /// Delete a loaded message here at once, and on the user's other devices in the background.
+    pub fn delete<S>(&mut self, id: S)
+    where
+        S: AsRef<str>,
+    {
+        let id = id.as_ref();
+        if let Some(message) = self.loaded(id).cloned() {
+            let wake = self.waker();
+            self.actions.delete(&self.config, &message, wake);
+        }
+        logged(self.store.delete(id));
+        self.refresh();
+    }
+
+    /// Why the last deletion did not reach the server, if it failed.
+    pub fn failed_deletion(&self) -> Option<&str> {
+        self.actions.failed_deletion()
+    }
+
+    /// Send the request behind a [`MessageButton::Send`] in the background.
+    ///
+    /// The message then counts as read.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Identifier of a loaded message
+    /// * `index` - Position given by the button
+    ///
+    /// [`MessageButton::Send`]: super::message::MessageButton::Send
+    pub fn answer<S>(&mut self, id: S, index: usize)
+    where
+        S: AsRef<str>,
+    {
+        let id = id.as_ref();
+        let request = self.loaded(id).and_then(|message| message.request(index));
+        if let Some(request) = request.cloned() {
+            let key = (id.to_owned(), RequestButton::Answer(index));
+            let wake = self.waker();
+            self.actions.run(key, request, wake);
+        }
+        self.mark_read(id);
+    }
+
+    /// Progress of [`Session::answer`], or `None` if that button was not used.
+    pub fn answer_status<S>(&self, id: S, index: usize) -> Option<&ActionStatus>
+    where
+        S: AsRef<str>,
+    {
+        let key = (id.as_ref().to_owned(), RequestButton::Answer(index));
+        self.actions.status(&key)
+    }
+
+    /// Start a thread that downloads the pictures of messages.
+    ///
+    /// # Arguments
+    ///
+    /// * `convert` - Turns pixels into what the user interface draws, on that thread
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database is unusable or the thread cannot be started.
+    pub fn image_loader<P, C>(&self, convert: C) -> Result<ImageLoader<P>>
+    where
+        P: Send + 'static,
+        C: Fn(&RgbaImage) -> P + Send + 'static,
+    {
+        let store = open_store(&self.paths)?;
+        Ok(ImageLoader::spawn(store, convert, self.waker())?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, fs, net::TcpListener, process, sync::mpsc};
+
+    use super::*;
+    use crate::backend::{
+        config::tests::line,
+        message::{Action, HttpAction, tests::sample},
+    };
+
+    /// Open a session without topics, whose history is in memory. It never connects by itself.
+    fn session() -> (Session, Receiver<()>) {
+        let (sender, wakes) = mpsc::channel();
+        let paths = Paths {
+            config: "/nonexistent/config.toml".into(),
+            database: ":memory:".into(),
+        };
+        // Sending fails once a test is over, which does not matter.
+        let wake = move || {
+            let _ = sender.send(());
+        };
+        (Session::open(paths, wake).unwrap(), wakes)
+    }
+
+    /// Hand events to a session, as if they came from the server.
+    fn receive<const N: usize>(session: &mut Session, events: [StreamEvent; N]) {
+        let (sender, receiver) = mpsc::channel();
+        for event in events {
+            sender.send(event).unwrap();
+        }
+        session.stream = Some(receiver);
+        session.poll();
+    }
+
+    fn message(id: &str) -> StreamEvent {
+        StreamEvent::Message(Box::new(sample(id, clock::now(), 3)))
+    }
+
+    /// Address of a server that refuses connections.
+    fn dead_server() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    fn ids(session: &Session) -> Vec<&str> {
+        let messages = session.messages().iter();
+        messages.map(|stored| stored.message.id.as_str()).collect()
+    }
+
+    #[test]
+    fn messages_are_counted_at_once_and_listed_while_the_history_is_loaded() {
+        let (mut session, _wakes) = session();
+
+        receive(&mut session, [StreamEvent::Online, message("a")]);
+        assert_eq!(session.status(), &ConnectionStatus::Online);
+        assert_eq!(session.unread().count, 1);
+        assert_eq!(session.messages(), []);
+
+        session.load_history();
+        receive(&mut session, [message("b")]);
+        assert_eq!(ids(&session), ["b", "a"]);
+
+        session.mark_read("a");
+        assert_eq!(session.unread().count, 1);
+        session.mark_all_read();
+        assert_eq!(session.unread().count, 0);
+
+        session.unload_history();
+        assert_eq!(session.messages(), []);
+    }
+
+    #[test]
+    fn ignored_and_expired_messages_are_dropped() {
+        let (mut session, _wakes) = session();
+        session.config.ignored = vec!["noisy".to_owned()];
+        session.load_history();
+        let noisy = Message {
+            topic: "noisy".to_owned(),
+            ..sample("noisy", clock::now(), 5)
+        };
+        let day = |days| clock::now() - days * clock::DAY;
+        let old = sample("old", day(HISTORY_DAYS + 1), 5);
+        let recent = sample("recent", day(HISTORY_DAYS - 1), 3);
+
+        let events = [noisy, old, recent].map(|message| StreamEvent::Message(Box::new(message)));
+        receive(&mut session, events);
+
+        assert_eq!(ids(&session), ["recent"]);
+        assert_eq!(session.unread().count, 1);
+        assert!(!session.unread().urgent);
+    }
+
+    #[test]
+    fn older_messages_are_loaded_page_by_page() {
+        let (mut session, _wakes) = session();
+        for index in 0..=PAGE_LENGTH {
+            let message = sample(&index.to_string(), clock::now(), 3);
+            session.store.insert(&message).unwrap();
+        }
+
+        session.load_history();
+        assert_eq!(session.messages().len(), 100);
+        assert!(session.has_older());
+
+        session.load_older();
+        assert_eq!(session.messages().len(), 101);
+        assert!(!session.has_older());
+    }
+
+    #[test]
+    fn deletion_is_immediate_here_even_if_the_server_is_unreachable() {
+        let (mut session, wakes) = session();
+        session.config.server = dead_server();
+        session.load_history();
+        receive(&mut session, [message("a"), message("b")]);
+
+        session.delete("a");
+        assert_eq!(ids(&session), ["b"]);
+        assert_eq!(session.unread().count, 1);
+        assert_eq!(session.failed_deletion(), None);
+
+        wakes.recv().unwrap();
+        session.poll();
+        assert!(session.failed_deletion().is_some());
+
+        session.unload_history();
+        assert_eq!(session.failed_deletion(), None);
+    }
+
+    #[test]
+    fn answers_are_sent_to_web_addresses_only() {
+        let (mut session, wakes) = session();
+        session.load_history();
+        let request = |url: String| {
+            Action::Http(HttpAction {
+                label: "Yes".to_owned(),
+                url,
+                method: "POST".to_owned(),
+                headers: [].into(),
+                body: String::new(),
+            })
+        };
+        let question = Message {
+            actions: vec![
+                request("ftp://example.com".to_owned()),
+                request(dead_server()),
+            ],
+            ..sample("a", clock::now(), 3)
+        };
+        receive(&mut session, [StreamEvent::Message(Box::new(question))]);
+
+        session.answer("a", 0);
+        assert_eq!(session.answer_status("a", 0), None);
+
+        session.answer("a", 1);
+        assert_eq!(session.answer_status("a", 1), Some(&ActionStatus::Sending));
+        assert_eq!(session.unread().count, 0);
+        wakes.recv().unwrap();
+        session.poll();
+        assert!(matches!(
+            session.answer_status("a", 1),
+            Some(ActionStatus::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn saving_a_configuration_reconnects() {
+        let (mut session, wakes) = session();
+        let directory = env::temp_dir().join(format!("sysntfy-session-{}", process::id()));
+        session.paths.config = directory.join("config.toml");
+        let config = Config::from_input(dead_server(), &[line("cron")], String::new()).unwrap();
+
+        session.save_config(config).unwrap();
+        assert_eq!(session.status(), &ConnectionStatus::Connecting);
+        wakes.recv().unwrap();
+        session.poll();
+        assert!(matches!(session.status(), ConnectionStatus::Offline(_)));
+
+        session.save_config(Config::default()).unwrap();
+        assert_eq!(session.status(), &ConnectionStatus::NoTopics);
+        assert_eq!(session.config().topics, Vec::<String>::new());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn configuration_that_cannot_be_saved_is_not_used() {
+        let (mut session, _wakes) = session();
+        // A directory cannot be created inside a file.
+        session.paths.config = env::current_exe().unwrap().join("config.toml");
+        let config = Config::from_input("https://ntfy.example", &[line("cron")], "").unwrap();
+
+        assert!(session.save_config(config).is_err());
+        assert_eq!(session.config().topics, Vec::<String>::new());
+    }
+}

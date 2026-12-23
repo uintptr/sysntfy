@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::clock;
+
 /// Priority of messages that do not specify one. ntfy uses 1 (min) to 5 (max).
 const DEFAULT_PRIORITY: u8 = 3;
 
@@ -106,6 +108,32 @@ pub struct HttpAction {
     pub body: String,
 }
 
+/// A button to show under a message.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MessageButton<'a> {
+    /// Opens a web page.
+    Open {
+        /// Button text.
+        label: &'a str,
+        /// Address of the page.
+        url: &'a str,
+    },
+    /// Copies text to the clipboard.
+    Copy {
+        /// Button text.
+        label: &'a str,
+        /// Text to copy.
+        text: &'a str,
+    },
+    /// Sends the request of the action at a position.
+    Send {
+        /// Button text.
+        label: &'a str,
+        /// Position in [`Message::actions`].
+        index: usize,
+    },
+}
+
 /// A file attached to a message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
@@ -126,13 +154,15 @@ fn default_method() -> String {
     "POST".to_owned()
 }
 
-impl Attachment {
-    /// Whether the attachment can be shown as a picture.
-    pub fn is_image(&self) -> bool {
-        self.mime_type
-            .as_deref()
-            .is_some_and(|mime_type| mime_type.starts_with("image/"))
-    }
+/// Whether a URL received in a message is safe to open.
+///
+/// Messages can come from anyone who knows the topic, so `file:` and custom schemes that
+/// could start local programs are refused.
+fn is_web_url(url: &str) -> bool {
+    ["https://", "http://"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
 }
 
 impl Message {
@@ -156,32 +186,64 @@ impl Message {
         let mut labels = Vec::new();
         for tag in &self.tags {
             match emojis::get_by_shortcode(tag) {
-                // U+FE0F only selects the colored variant, and egui would draw it as a box.
+                // U+FE0F only selects the colored variant, and some fonts draw it as a box.
                 Some(found) => emoji.extend(found.as_str().chars().filter(|c| *c != '\u{fe0f}')),
                 None => labels.push(tag.as_str()),
             }
         }
         (emoji, labels)
     }
-}
 
-/// Whether a URL received in a message is safe to hand to the browser.
-///
-/// Messages can come from anyone who knows the topic, so `file:` and custom schemes that
-/// could start local programs are refused.
-///
-/// # Arguments
-///
-/// * `url` - URL to check
-pub fn is_web_url<S>(url: S) -> bool
-where
-    S: AsRef<str>,
-{
-    let url = url.as_ref();
-    ["https://", "http://"].iter().any(|scheme| {
-        url.get(..scheme.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-    })
+    /// How long ago the message was published, such as "5m" or "3h".
+    pub fn age(&self) -> String {
+        clock::format_age(clock::now().saturating_sub(self.time))
+    }
+
+    /// Address of the icon to show next to the message.
+    pub fn icon_url(&self) -> Option<&str> {
+        self.icon.as_deref().filter(|url| is_web_url(url))
+    }
+
+    /// Address of the attachment, if it is a picture to show in the message.
+    pub fn picture_url(&self) -> Option<&str> {
+        let file = self.attachment.as_ref()?;
+        let is_image = file.mime_type.as_deref()?.starts_with("image/");
+        (is_image && is_web_url(&file.url)).then_some(&file.url)
+    }
+
+    /// The request to send for the action at a position, if it has a usable one.
+    pub fn request(&self, index: usize) -> Option<&HttpAction> {
+        match self.actions.get(index)? {
+            Action::Http(request) if is_web_url(&request.url) => Some(request),
+            Action::Http(_) | Action::View { .. } | Action::Copy { .. } | Action::Unsupported => {
+                None
+            }
+        }
+    }
+
+    /// The buttons to show, without unsafe links and actions that only work on a phone.
+    pub fn buttons(&self) -> impl Iterator<Item = MessageButton<'_>> {
+        let link = self.click.as_deref().map(|url| ("Open link", url));
+        let file = self.attachment.as_ref();
+        let file = file.map(|file| (file.name.as_str(), file.url.as_str()));
+        let links = link.into_iter().chain(file);
+        let actions = self.actions.iter().enumerate();
+        links
+            .map(|(label, url)| MessageButton::Open { label, url })
+            .chain(actions.filter_map(|(index, action)| {
+                match action {
+                    Action::View { label, url } => Some(MessageButton::Open { label, url }),
+                    Action::Copy { label, value } => {
+                        Some(MessageButton::Copy { label, text: value })
+                    }
+                    Action::Http(HttpAction { label, .. }) => self
+                        .request(index)
+                        .map(|_| MessageButton::Send { label, index }),
+                    Action::Unsupported => None,
+                }
+            }))
+            .filter(|button| !matches!(button, MessageButton::Open { url, .. } if !is_web_url(url)))
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +331,89 @@ pub mod tests {
 
         assert_eq!(emoji, "\u{26a0}\u{1f389}");
         assert_eq!(labels, ["backup"]);
+    }
+
+    #[test]
+    fn buttons_leave_out_what_is_unsafe_or_unsupported() {
+        let view = |url: &str| Action::View {
+            label: "View".to_owned(),
+            url: url.to_owned(),
+        };
+        let http = |url: &str| {
+            Action::Http(HttpAction {
+                label: "Yes".to_owned(),
+                url: url.to_owned(),
+                method: "POST".to_owned(),
+                headers: BTreeMap::new(),
+                body: String::new(),
+            })
+        };
+        let message = Message {
+            click: Some("https://a".to_owned()),
+            attachment: Some(Attachment {
+                name: "log.txt".to_owned(),
+                url: "file:///etc/passwd".to_owned(),
+                mime_type: None,
+            }),
+            actions: vec![
+                view("javascript:alert(1)"),
+                view("https://b"),
+                Action::Unsupported,
+                http("ftp://c"),
+                http("https://d"),
+                Action::Copy {
+                    label: "Code".to_owned(),
+                    value: "42".to_owned(),
+                },
+            ],
+            ..sample("a", 1, 3)
+        };
+
+        let buttons: Vec<_> = message.buttons().collect();
+
+        let expected = [
+            MessageButton::Open {
+                label: "Open link",
+                url: "https://a",
+            },
+            MessageButton::Open {
+                label: "View",
+                url: "https://b",
+            },
+            MessageButton::Send {
+                label: "Yes",
+                index: 4,
+            },
+            MessageButton::Copy {
+                label: "Code",
+                text: "42",
+            },
+        ];
+        assert_eq!(buttons, expected);
+    }
+
+    #[test]
+    fn pictures_are_images_from_the_web() {
+        let picture = |url: &str, mime_type: Option<&str>| {
+            let message = Message {
+                attachment: Some(Attachment {
+                    name: "file".to_owned(),
+                    url: url.to_owned(),
+                    mime_type: mime_type.map(str::to_owned),
+                }),
+                icon: Some(url.to_owned()),
+                ..sample("a", 1, 3)
+            };
+            (
+                message.picture_url().is_some(),
+                message.icon_url().is_some(),
+            )
+        };
+
+        assert_eq!(picture("https://a", Some("image/png")), (true, true));
+        assert_eq!(picture("https://a", Some("text/plain")), (false, true));
+        assert_eq!(picture("https://a", None), (false, true));
+        assert_eq!(picture("file:///a", Some("image/png")), (false, false));
     }
 
     #[test]

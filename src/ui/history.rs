@@ -5,12 +5,12 @@ use eframe::egui::{
     Sense, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
-use crate::{
-    actions::{ActionRunner, ActionStatus, RequestButton},
-    clock,
-    images::ImageLoader,
-    message::{Action, HttpAction, Message, is_web_url},
-    store::StoredMessage,
+use crate::backend::{
+    ActionStatus, ConnectionStatus, HISTORY_DAYS, Message, MessageButton, Session, StoredMessage,
+};
+
+use super::{
+    textures::Textures,
     theme::{regular, semibold},
     widgets::{ALERT_COLOR, TRASH_SIZE, trash_button},
 };
@@ -19,19 +19,6 @@ const ICON_SIZE: Vec2 = Vec2::splat(32.0);
 const MAX_PICTURE_HEIGHT: f32 = 240.0;
 const CARD_RADIUS: u8 = 10;
 const UNREAD_DOT_SIZE: Vec2 = Vec2::splat(9.0);
-
-/// State of the connection to the server.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConnectionStatus {
-    /// Nothing to connect to yet.
-    NoTopics,
-    /// The first connection attempt is in progress.
-    Connecting,
-    /// Messages are being received.
-    Online,
-    /// The connection failed, with the reason.
-    Offline(String),
-}
 
 /// What the user asked for on the history page.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,31 +47,13 @@ pub enum HistoryRequest {
     Send {
         /// Message identifier.
         id: String,
-        /// Position of the button.
+        /// Position given by the button.
         index: usize,
-        /// Request to send.
-        action: HttpAction,
     },
     /// Load more messages.
     ShowOlder,
     /// Switch to the settings page.
     OpenSettings,
-}
-
-/// Data needed to draw the history page.
-pub struct HistoryPage<'a> {
-    /// Messages, newest first.
-    pub messages: &'a [StoredMessage],
-    /// Number of unread messages, including ones that are not loaded.
-    pub unread: u32,
-    /// Whether there are older messages to load.
-    pub has_older: bool,
-    /// Connection state shown in the header.
-    pub status: &'a ConnectionStatus,
-    /// Source of icons and pictures.
-    pub images: &'a mut ImageLoader,
-    /// Outcome of answer buttons.
-    pub actions: &'a ActionRunner,
 }
 
 fn show_status(ui: &mut Ui, status: &ConnectionStatus) {
@@ -102,7 +71,7 @@ fn show_status(ui: &mut Ui, status: &ConnectionStatus) {
     }
 }
 
-fn show_header(ui: &mut Ui, page: &HistoryPage<'_>) -> Option<HistoryRequest> {
+fn show_header(ui: &mut Ui, session: &Session) -> Option<HistoryRequest> {
     let mut request = None;
     ui.horizontal(|ui| {
         ui.heading(semibold("Notifications"));
@@ -110,14 +79,15 @@ fn show_header(ui: &mut Ui, page: &HistoryPage<'_>) -> Option<HistoryRequest> {
             if ui.button(regular("Settings")).clicked() {
                 request = Some(HistoryRequest::OpenSettings);
             }
-            let mark_all = ui.add_enabled(page.unread > 0, Button::new(regular("Mark all read")));
+            let has_unread = session.unread().count > 0;
+            let mark_all = ui.add_enabled(has_unread, Button::new(regular("Mark all read")));
             if mark_all.clicked() {
                 request = Some(HistoryRequest::MarkAllRead);
             }
         });
     });
-    show_status(ui, page.status);
-    if let Some(reason) = page.actions.failed_deletion() {
+    show_status(ui, session.status());
+    if let Some(reason) = session.failed_deletion() {
         let failure = format!("Deleted on this computer only: {reason}");
         ui.colored_label(ALERT_COLOR, regular(failure));
     }
@@ -131,8 +101,7 @@ fn show_origin(ui: &mut Ui, message: &Message, read: bool, labels: &[&str]) {
     ui.horizontal(|ui| {
         // The age comes first, so that a long topic is cut short instead of the age.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let age = clock::now().saturating_sub(message.time);
-            ui.label(small(clock::format_age(age)));
+            ui.label(small(message.age()));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if !read {
                     let color = if message.is_urgent() {
@@ -171,65 +140,40 @@ fn show_title(ui: &mut Ui, message: &Message, emoji: &str) {
     }
 }
 
-fn show_buttons(ui: &mut Ui, message: &Message, actions: &ActionRunner) -> Option<HistoryRequest> {
+fn show_buttons(ui: &mut Ui, message: &Message, session: &Session) -> Option<HistoryRequest> {
     let mut request = None;
-    let open = |url: &str| HistoryRequest::OpenUrl {
-        id: message.id.clone(),
-        url: url.to_owned(),
-    };
     let mut failure = None;
     ui.horizontal_wrapped(|ui| {
-        if let Some(url) = message.click.as_deref().filter(|url| is_web_url(url))
-            && ui.button(regular("Open link")).on_hover_text(url).clicked()
-        {
-            request = Some(open(url));
-        }
-        if let Some(file) = &message.attachment
-            && is_web_url(&file.url)
-            && ui
-                .button(regular(&file.name))
-                .on_hover_text(&file.url)
-                .clicked()
-        {
-            request = Some(open(&file.url));
-        }
-        for (index, action) in message.actions.iter().enumerate() {
-            match action {
-                Action::View { label, url } if is_web_url(url) => {
+        for button in message.buttons() {
+            let id = || message.id.clone();
+            match button {
+                MessageButton::Open { label, url } => {
                     if ui.button(regular(label)).on_hover_text(url).clicked() {
-                        request = Some(open(url));
+                        let url = url.to_owned();
+                        request = Some(HistoryRequest::OpenUrl { id: id(), url });
                     }
                 }
-                Action::Copy { label, value } => {
+                MessageButton::Copy { label, text } => {
                     if ui.button(regular(label)).clicked() {
-                        request = Some(HistoryRequest::Copy {
-                            id: message.id.clone(),
-                            text: value.clone(),
-                        });
+                        let text = text.to_owned();
+                        request = Some(HistoryRequest::Copy { id: id(), text });
                     }
                 }
-                Action::Http(http) if is_web_url(&http.url) => {
-                    let status =
-                        actions.status(&(message.id.clone(), RequestButton::Answer(index)));
+                MessageButton::Send { label, index } => {
+                    let status = session.answer_status(&message.id, index);
                     let text = match status {
-                        Some(ActionStatus::Sending) => format!("{}...", http.label),
-                        Some(ActionStatus::Sent) => format!("{} (sent)", http.label),
-                        Some(ActionStatus::Failed(_)) | None => http.label.clone(),
+                        Some(ActionStatus::Sending) => format!("{label}..."),
+                        Some(ActionStatus::Sent) => format!("{label} (sent)"),
+                        Some(ActionStatus::Failed(_)) | None => label.to_owned(),
                     };
                     let busy = matches!(status, Some(ActionStatus::Sending | ActionStatus::Sent));
                     if ui.add_enabled(!busy, Button::new(regular(text))).clicked() {
-                        request = Some(HistoryRequest::Send {
-                            id: message.id.clone(),
-                            index,
-                            action: http.clone(),
-                        });
+                        request = Some(HistoryRequest::Send { id: id(), index });
                     }
                     if let Some(ActionStatus::Failed(reason)) = status {
-                        failure = Some(format!("{} failed: {reason}", http.label));
+                        failure = Some(format!("{label} failed: {reason}"));
                     }
                 }
-                // Links with an unsafe scheme, and actions that only work on a phone.
-                Action::View { .. } | Action::Http(_) | Action::Unsupported => {}
             }
         }
     });
@@ -242,8 +186,8 @@ fn show_buttons(ui: &mut Ui, message: &Message, actions: &ActionRunner) -> Optio
 fn show_card(
     ui: &mut Ui,
     stored: &StoredMessage,
-    images: &mut ImageLoader,
-    actions: &ActionRunner,
+    session: &Session,
+    textures: &mut Textures,
 ) -> Option<HistoryRequest> {
     let StoredMessage { message, read } = stored;
     let mut request = None;
@@ -260,8 +204,7 @@ fn show_card(
                     let (emoji, labels) = message.split_tags();
                     show_origin(ui, message, *read, &labels);
                     ui.horizontal_top(|ui| {
-                        if let Some(url) = message.icon.as_deref().filter(|url| is_web_url(url))
-                            && let Some(texture) = images.get(url)
+                        if let Some(texture) = message.icon_url().and_then(|url| textures.get(url))
                         {
                             ui.add(Image::new(texture).fit_to_exact_size(ICON_SIZE));
                         }
@@ -272,11 +215,7 @@ fn show_card(
                             }
                         });
                     });
-                    if let Some(file) = &message.attachment
-                        && file.is_image()
-                        && is_web_url(&file.url)
-                        && let Some(texture) = images.get(&file.url)
-                    {
+                    if let Some(texture) = message.picture_url().and_then(|url| textures.get(url)) {
                         let bounds = vec2(ui.available_width(), MAX_PICTURE_HEIGHT);
                         ui.add(Image::new(texture).max_size(bounds).shrink_to_fit());
                     }
@@ -286,7 +225,7 @@ fn show_card(
                         ui.set_max_width(
                             ui.available_width() - TRASH_SIZE.x - ui.spacing().item_spacing.x,
                         );
-                        show_buttons(ui, message, actions)
+                        show_buttons(ui, message, session)
                     });
                     request = buttons.inner;
                     let corner = pos2(corner_x, buttons.response.rect.bottom());
@@ -304,37 +243,42 @@ fn show_card(
     request
 }
 
-impl HistoryPage<'_> {
-    /// Draw the page.
-    ///
-    /// # Returns
-    ///
-    /// What the user clicked in this frame, if anything.
-    pub fn show(self, ui: &mut Ui) -> Option<HistoryRequest> {
-        let mut request = Panel::top("history-header")
-            .frame(Frame::new().inner_margin(Margin {
-                bottom: 10,
-                ..Margin::ZERO
-            }))
-            .show_separator_line(false)
-            .show(ui, |ui| show_header(ui, &self))
-            .inner;
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.messages.is_empty() {
-                    ui.label(regular("No messages in the last 30 days.").weak());
-                }
-                for stored in self.messages {
-                    let clicked = show_card(ui, stored, self.images, self.actions);
-                    request = request.take().or(clicked);
-                }
-                if self.has_older && ui.button(regular("Show older messages")).clicked() {
-                    request = Some(HistoryRequest::ShowOlder);
-                }
-            });
-        request
-    }
+/// Draw the history page.
+///
+/// # Arguments
+///
+/// * `ui` - Where to draw
+/// * `session` - Source of the messages and their state
+/// * `textures` - Source of icons and pictures
+///
+/// # Returns
+///
+/// What the user clicked in this frame, if anything.
+pub fn show(ui: &mut Ui, session: &Session, textures: &mut Textures) -> Option<HistoryRequest> {
+    let mut request = Panel::top("history-header")
+        .frame(Frame::new().inner_margin(Margin {
+            bottom: 10,
+            ..Margin::ZERO
+        }))
+        .show_separator_line(false)
+        .show(ui, |ui| show_header(ui, session))
+        .inner;
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if session.messages().is_empty() {
+                let text = format!("No messages in the last {HISTORY_DAYS} days.");
+                ui.label(regular(text).weak());
+            }
+            for stored in session.messages() {
+                let clicked = show_card(ui, stored, session, textures);
+                request = request.take().or(clicked);
+            }
+            if session.has_older() && ui.button(regular("Show older messages")).clicked() {
+                request = Some(HistoryRequest::ShowOlder);
+            }
+        });
+    request
 }
 
 #[cfg(test)]
@@ -342,7 +286,7 @@ mod tests {
     use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
 
     use super::*;
-    use crate::{message::tests::sample, store::Store};
+    use crate::backend::{Paths, sample};
 
     /// Draw one unread card and click at an offset from its bottom-right corner.
     fn click_card(offset: Vec2) -> Option<HistoryRequest> {
@@ -350,8 +294,12 @@ mod tests {
             message: sample("a", 1, 3),
             read: false,
         };
-        let mut images = ImageLoader::spawn(Store::open(":memory:").unwrap(), || {}).unwrap();
-        let actions = ActionRunner::new();
+        let paths = Paths {
+            config: "/nonexistent/config.toml".into(),
+            database: ":memory:".into(),
+        };
+        let session = Session::open(paths, || {}).unwrap();
+        let mut textures = Textures::new(&session).unwrap();
         let ctx = Context::default();
         let mut corner = Pos2::ZERO;
         let mut frame = |events| {
@@ -362,7 +310,7 @@ mod tests {
             };
             let mut request = None;
             ctx.run_ui(input, |ui| {
-                request = show_card(ui, &stored, &mut images, &actions);
+                request = show_card(ui, &stored, &session, &mut textures);
                 corner = ui.min_rect().right_bottom();
             })
             .drop_without_applying_deltas();

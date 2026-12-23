@@ -9,7 +9,7 @@ use std::{
 
 use ureq::{Agent, http::Request};
 
-use crate::{
+use super::{
     config::Config,
     message::{HttpAction, Message},
 };
@@ -180,7 +180,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{config::tests::line, message::tests::sample};
+    use crate::backend::{config::tests::line, message::tests::sample};
 
     /// Accept one request, reply with `status_line`, and return the server's URL and the request.
     fn serve(body: &str, status_line: &'static str) -> (String, thread::JoinHandle<String>) {

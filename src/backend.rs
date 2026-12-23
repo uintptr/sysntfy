@@ -1,0 +1,25 @@
+//! Everything the program does, without its user interface.
+//!
+//! A user interface only needs a [`Session`]: it shows what the session holds, and tells it what
+//! the user did. Nothing in here may depend on a user interface toolkit.
+
+// The modules are private, so a user interface cannot reach the database or the network itself.
+mod actions;
+mod clock;
+mod config;
+mod images;
+mod message;
+mod session;
+mod store;
+mod stream;
+
+pub use self::{
+    actions::ActionStatus,
+    config::{Config, TopicLine},
+    images::ImageLoader,
+    message::{Message, MessageButton},
+    session::{ConnectionStatus, HISTORY_DAYS, Paths, Session},
+    store::StoredMessage,
+};
+#[cfg(test)]
+pub use self::{config::tests::line, message::tests::sample};

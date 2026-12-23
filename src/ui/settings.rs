@@ -2,8 +2,9 @@
 
 use eframe::egui::{Align, Button, Color32, Id, Layout, Margin, ScrollArea, TextEdit, Ui};
 
-use crate::{
-    config::{Config, TopicLine},
+use crate::backend::{Config, TopicLine};
+
+use super::{
     theme::{regular, semibold},
     widgets::{ALERT_COLOR, TRASH_SIZE, switch, trash_button},
 };
@@ -168,7 +169,7 @@ mod tests {
     use eframe::egui::{Context, Event, Key, Modifiers, RawInput, Shape};
 
     use super::*;
-    use crate::config::tests::line;
+    use crate::backend::line;
 
     /// Press keys one after another on a form with two topics, and return the resulting lines.
     fn press(keys: &[Key]) -> Vec<TopicLine> {

@@ -10,7 +10,7 @@ use std::{
 use thiserror::Error;
 use ureq::Agent;
 
-use crate::{
+use super::{
     config::Config,
     message::{Event, Message},
 };
@@ -21,7 +21,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const LAST_RETRY: Duration = Duration::from_secs(60);
 
-/// What the subscription reports to the UI.
+/// What the subscription reports to the session.
 #[derive(Debug, PartialEq)]
 pub enum StreamEvent {
     /// The server is reachable. Repeated on every keepalive.
@@ -42,7 +42,7 @@ enum StreamError {
     Io(#[from] io::Error),
     #[error("connection closed by the server")]
     Closed,
-    /// The UI dropped its receiver, so this subscription is obsolete.
+    /// The session dropped its receiver, so this subscription is obsolete.
     #[error("subscription cancelled")]
     Cancelled,
 }
@@ -147,7 +147,7 @@ where
 ///
 /// * `config` - Server, topics, and token
 /// * `since` - Last message already received; `None` fetches everything the server still has
-/// * `wake` - Called after each event so the UI can process it
+/// * `wake` - Called after each event so the session can process it
 ///
 /// # Errors
 ///
@@ -184,7 +184,7 @@ mod tests {
     use std::{io::Write, net::TcpListener};
 
     use super::*;
-    use crate::config::tests::line;
+    use crate::backend::config::tests::line;
 
     const MESSAGE: &str = r#"{"id":"m1","time":5,"event":"message","topic":"cron"}"#;
 
