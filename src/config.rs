@@ -165,6 +165,13 @@ impl Config {
         })
     }
 
+    /// Value of the `Authorization` header, if there is a token.
+    pub fn authorization(&self) -> Option<String> {
+        self.token
+            .as_ref()
+            .map(|token| format!("Bearer {}", token.expose()))
+    }
+
     /// Whether messages from a topic are to be discarded.
     pub fn ignores<S>(&self, topic: S) -> bool
     where

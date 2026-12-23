@@ -1,12 +1,16 @@
 //! Parts shared by several pages.
 
-use eframe::egui::{Button, Color32, Response, Stroke, Ui, Vec2, pos2};
+use eframe::egui::{
+    Button, Color32, Response, Sense, Stroke, StrokeKind, Ui, Vec2, lerp, pos2, vec2,
+};
 
 /// Color of errors and urgent messages, readable on light and dark backgrounds.
 pub const ALERT_COLOR: Color32 = Color32::from_rgb(224, 82, 60);
 
+const SWITCH_SIZE: Vec2 = vec2(36.0, 21.0);
+
 /// Size of a trash can button.
-pub const TRASH_SIZE: Vec2 = Vec2::splat(20.0);
+pub const TRASH_SIZE: Vec2 = Vec2::splat(26.0);
 /// Lines that form a trash can, as horizontal and vertical offsets from its center.
 const TRASH_CAN: [&[(f32, f32)]; 5] = [
     // Handle, lid, and can.
@@ -36,5 +40,33 @@ pub fn trash_button(ui: &mut Ui) -> Response {
             .collect();
         ui.painter().line(points, Stroke::new(1.2, color));
     }
+    response
+}
+
+/// Draw an on/off switch at the current position, and flip `on` when it is clicked.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
+    let response = ui.allocate_response(SWITCH_SIZE, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+    }
+    // Between 0 and 1 while the knob slides to the other side.
+    let position = ui.ctx().animate_bool_responsive(response.id, *on);
+    let visuals = ui.visuals();
+    let fill = if *on {
+        visuals.selection.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let track = response.rect;
+    let radius = track.height() / 2.0;
+    ui.painter().rect_filled(track, radius, fill);
+    if response.has_focus() {
+        let ring = Stroke::new(2.0, visuals.hyperlink_color);
+        ui.painter()
+            .rect_stroke(track, radius, ring, StrokeKind::Outside);
+    }
+    let knob_x = lerp((track.left() + radius)..=(track.right() - radius), position);
+    ui.painter()
+        .circle_filled(pos2(knob_x, track.center().y), radius - 2.0, Color32::WHITE);
     response
 }

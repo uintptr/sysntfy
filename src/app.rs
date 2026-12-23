@@ -8,12 +8,12 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use eframe::egui::{
-    CentralPanel, Context, Key, OpenUrl, Ui, Vec2, ViewportBuilder, ViewportCommand, X11WindowType,
-    vec2,
+    CentralPanel, Context, Frame, Key, OpenUrl, Ui, Vec2, ViewportBuilder, ViewportCommand,
+    Visuals, X11WindowType, vec2,
 };
 
 use crate::{
-    actions::ActionRunner,
+    actions::{ActionRunner, RequestButton},
     clock,
     config::Config,
     dock::{self, Anchor, Dock, DockEvent, Face},
@@ -22,9 +22,13 @@ use crate::{
     settings::{SettingsForm, SettingsRequest},
     store::{Store, StoredMessage, Unread},
     stream::{self, StreamEvent},
+    theme,
 };
 
-const WINDOW_SIZE: Vec2 = vec2(420.0, 600.0);
+const WINDOW_SIZE: Vec2 = vec2(440.0, 640.0);
+const WINDOW_MARGIN: i8 = 14;
+/// Only macOS gets round corners, because other systems may not support transparent windows.
+const WINDOW_RADIUS: u8 = if cfg!(target_os = "macos") { 12 } else { 0 };
 const HISTORY_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Messages loaded at first, and added by each "Show older messages".
 const PAGE_LENGTH: u32 = 100;
@@ -92,7 +96,7 @@ pub fn viewport() -> ViewportBuilder {
     if cfg!(target_os = "macos") {
         // macOS often refuses to bring a menu bar program to the front, which would open the
         // window behind the ones of the active program. Floating windows are above those.
-        viewport.with_always_on_top()
+        viewport.with_always_on_top().with_transparent(true)
     } else {
         viewport
     }
@@ -145,6 +149,7 @@ impl App {
 
         // Clicking the text of a message should mark it as read, not select the text.
         ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
+        theme::apply(ctx);
 
         let mut app = Self {
             config_path: paths.config,
@@ -224,6 +229,7 @@ impl App {
         };
         self.messages = Vec::new();
         self.images.clear();
+        self.actions.forget_deletions();
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
     }
 
@@ -278,7 +284,13 @@ impl App {
         let read = match request {
             HistoryRequest::MarkRead(id) => self.store.mark_read(id),
             HistoryRequest::MarkAllRead => self.store.mark_all_read(),
-            HistoryRequest::Delete(id) => self.store.delete(id),
+            HistoryRequest::Delete(id) => {
+                let mut messages = self.messages.iter().map(|stored| &stored.message);
+                if let Some(message) = messages.find(|message| message.id == id) {
+                    self.actions.delete(&self.config, message, waker(ctx));
+                }
+                self.store.delete(id)
+            }
             HistoryRequest::OpenUrl { id, url } => {
                 ctx.open_url(OpenUrl::new_tab(url));
                 self.store.mark_read(id)
@@ -288,7 +300,8 @@ impl App {
                 self.store.mark_read(id)
             }
             HistoryRequest::Send { id, index, action } => {
-                self.actions.run((id.clone(), index), action, waker(ctx));
+                let key = (id.clone(), RequestButton::Answer(index));
+                self.actions.run(key, action, waker(ctx));
                 self.store.mark_read(id)
             }
             HistoryRequest::ShowOlder => {
@@ -354,6 +367,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// What shows behind the round corners: nothing.
+    fn clear_color(&self, _visuals: &Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     /// Runs on every wake-up, even while the window is hidden.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if !self.quitting && ctx.input(|input| input.viewport().close_requested()) {
@@ -377,25 +395,30 @@ impl eframe::App for App {
         }
         self.track_focus(&ctx);
         self.images.poll(&ctx);
-        CentralPanel::default().show(ui, |ui| match self.page {
-            Page::History => {
-                let page = HistoryPage {
-                    messages: &self.messages,
-                    unread: self.unread.count,
-                    has_older: self.messages.len() >= self.limit as usize,
-                    status: &self.status,
-                    images: &mut self.images,
-                    actions: &self.actions,
-                };
-                if let Some(request) = page.show(ui) {
-                    self.handle_history(&ctx, request);
+        let frame = Frame::central_panel(ui.style())
+            .inner_margin(WINDOW_MARGIN)
+            .corner_radius(WINDOW_RADIUS);
+        CentralPanel::default()
+            .frame(frame)
+            .show(ui, |ui| match self.page {
+                Page::History => {
+                    let page = HistoryPage {
+                        messages: &self.messages,
+                        unread: self.unread.count,
+                        has_older: self.messages.len() >= self.limit as usize,
+                        status: &self.status,
+                        images: &mut self.images,
+                        actions: &self.actions,
+                    };
+                    if let Some(request) = page.show(ui) {
+                        self.handle_history(&ctx, request);
+                    }
                 }
-            }
-            Page::Settings => {
-                if let Some(request) = self.form.show(ui) {
-                    self.handle_settings(&ctx, request);
+                Page::Settings => {
+                    if let Some(request) = self.form.show(ui) {
+                        self.handle_settings(&ctx, request);
+                    }
                 }
-            }
-        });
+            });
     }
 }

@@ -11,6 +11,7 @@ mod message;
 mod settings;
 mod store;
 mod stream;
+mod theme;
 mod widgets;
 
 use std::{fs::DirBuilder, io, os::unix::fs::DirBuilderExt, path::Path};

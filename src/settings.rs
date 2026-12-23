@@ -1,10 +1,11 @@
 //! The settings page: server, topics, and token.
 
-use eframe::egui::{Align, Id, Layout, ScrollArea, TextEdit, Ui};
+use eframe::egui::{Align, Button, Color32, Id, Layout, Margin, ScrollArea, TextEdit, Ui};
 
 use crate::{
     config::{Config, TopicLine},
-    widgets::{ALERT_COLOR, TRASH_SIZE, trash_button},
+    theme::{regular, semibold},
+    widgets::{ALERT_COLOR, TRASH_SIZE, switch, trash_button},
 };
 
 /// What the user asked for on the settings page.
@@ -27,11 +28,13 @@ pub struct SettingsForm {
     error: Option<String>,
 }
 
+const FIELD_MARGIN: Margin = Margin::symmetric(8, 5);
+
 fn show_field(ui: &mut Ui, label: &str, field: TextEdit<'_>) {
-    let label = ui.label(label);
-    ui.add(field.desired_width(f32::INFINITY))
+    let label = ui.label(semibold(label));
+    ui.add(field.margin(FIELD_MARGIN).desired_width(f32::INFINITY))
         .labelled_by(label.id);
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 }
 
 fn topic_field_id(index: usize) -> Id {
@@ -40,13 +43,13 @@ fn topic_field_id(index: usize) -> Id {
 
 /// Draw one line per topic, and always at least one.
 fn show_topics(ui: &mut Ui, topics: &mut Vec<TopicLine>) {
-    ui.label("Topics");
-    ui.weak("Uncheck a topic to ignore its new messages for now.");
+    ui.label(semibold("Topics"));
+    let hint = "Turn a topic off to ignore its new messages for now.";
+    ui.label(regular(hint).small().weak());
     let mut removed = None;
     for (index, topic) in topics.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut topic.enabled, "")
-                .on_hover_text("Show new messages from this topic");
+            switch(ui, &mut topic.enabled).on_hover_text("Show new messages from this topic");
             let width = ui.available_width() - TRASH_SIZE.x - ui.spacing().item_spacing.x;
             let ignored_color = (!topic.enabled).then(|| ui.visuals().weak_text_color());
             ui.add(
@@ -54,6 +57,7 @@ fn show_topics(ui: &mut Ui, topics: &mut Vec<TopicLine>) {
                     .id(topic_field_id(index))
                     .hint_text("Topic name")
                     .text_color_opt(ignored_color)
+                    .margin(FIELD_MARGIN)
                     .desired_width(width),
             );
             if trash_button(ui).clicked() {
@@ -64,7 +68,7 @@ fn show_topics(ui: &mut Ui, topics: &mut Vec<TopicLine>) {
     if let Some(index) = removed {
         topics.remove(index);
     }
-    let added = ui.button("Add topic").clicked();
+    let added = ui.button(regular("Add topic")).clicked();
     if added {
         ui.memory_mut(|memory| memory.request_focus(topic_field_id(topics.len())));
     }
@@ -74,7 +78,7 @@ fn show_topics(ui: &mut Ui, topics: &mut Vec<TopicLine>) {
             enabled: true,
         });
     }
-    ui.add_space(8.0);
+    ui.add_space(12.0);
 }
 
 impl SettingsForm {
@@ -107,17 +111,19 @@ impl SettingsForm {
     fn show_buttons(&mut self, ui: &mut Ui) -> Option<SettingsRequest> {
         let mut request = None;
         ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
+            let save = Button::new(semibold("Save").color(Color32::WHITE))
+                .fill(ui.visuals().selection.bg_fill);
+            if ui.add(save).clicked() {
                 match Config::from_input(&self.server, &self.topics, &self.token) {
                     Ok(config) => request = Some(SettingsRequest::Save(config)),
                     Err(error) => self.error = Some(error.to_string()),
                 }
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(regular("Cancel")).clicked() {
                 request = Some(SettingsRequest::Cancel);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Quit sysntfy").clicked() {
+                if ui.button(regular("Quit sysntfy")).clicked() {
                     request = Some(SettingsRequest::Quit);
                 }
             });
@@ -133,8 +139,8 @@ impl SettingsForm {
     pub fn show(&mut self, ui: &mut Ui) -> Option<SettingsRequest> {
         ScrollArea::vertical()
             .show(ui, |ui| {
-                ui.heading("Settings");
-                ui.add_space(8.0);
+                ui.heading(semibold("Settings"));
+                ui.add_space(12.0);
                 let server = TextEdit::singleline(&mut self.server).hint_text("https://ntfy.sh");
                 show_field(ui, "Server", server);
                 show_topics(ui, &mut self.topics);
@@ -143,7 +149,7 @@ impl SettingsForm {
                     .password(true);
                 show_field(ui, "Access token (optional)", token);
                 if let Some(error) = &self.error {
-                    ui.colored_label(ALERT_COLOR, error);
+                    ui.colored_label(ALERT_COLOR, regular(error));
                 }
                 self.show_buttons(ui)
             })
@@ -189,8 +195,8 @@ mod tests {
     }
 
     #[test]
-    fn checkbox_ignores_only_its_own_topic() {
-        // The focus moves from the server to the checkbox of the first topic.
+    fn switch_ignores_only_its_own_topic() {
+        // The focus moves from the server to the switch of the first topic.
         let topics = press(&[Key::Tab, Key::Tab, Key::Space]);
 
         let ignored = TopicLine {
@@ -202,7 +208,7 @@ mod tests {
 
     #[test]
     fn trash_can_removes_only_its_own_topic() {
-        // After the checkbox come the name and the trash can of the first topic.
+        // After the switch come the name and the trash can of the first topic.
         let topics = press(&[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Space]);
 
         assert_eq!(topics, [line("builds")]);

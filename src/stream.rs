@@ -105,8 +105,8 @@ where
         let mut request = self
             .agent
             .get(stream_url(&self.config, self.since.as_deref()));
-        if let Some(token) = &self.config.token {
-            request = request.header("Authorization", format!("Bearer {}", token.expose()));
+        if let Some(authorization) = self.config.authorization() {
+            request = request.header("Authorization", authorization);
         }
         let response = request.call().map_err(|error| match error {
             ureq::Error::StatusCode(401 | 403) => StreamError::Denied,

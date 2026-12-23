@@ -30,6 +30,9 @@ pub enum Event {
 pub struct Message {
     /// Identifier assigned by the server.
     pub id: String,
+    /// Identifier shared by all updates of a notification, if the publisher chose one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_id: Option<String>,
     /// Publication time, in seconds since the Unix epoch.
     pub time: i64,
     /// Topic the message was published to.
@@ -138,6 +141,11 @@ impl Message {
         self.priority >= URGENT_PRIORITY
     }
 
+    /// Identifier that the server uses to update or delete the notification.
+    pub fn sequence(&self) -> &str {
+        self.sequence_id.as_deref().unwrap_or(&self.id)
+    }
+
     /// Separate the tags into emoji and plain labels, as the ntfy phone app does.
     ///
     /// # Returns
@@ -184,6 +192,7 @@ pub mod tests {
     pub fn sample(id: &str, time: i64, priority: u8) -> Message {
         Message {
             id: id.to_owned(),
+            sequence_id: None,
             time,
             topic: "cron".to_owned(),
             title: None,
