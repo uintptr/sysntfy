@@ -11,9 +11,10 @@ permissions:
   contents: read
 
 jobs:
-  # A single job, because GitHub may not find a Mac for each of several jobs, and then gives up.
+  # GitHub is so short of Arm Macs that it cancels jobs waiting for one. An Intel Mac can build for
+  # both, and a single job only has to wait for one machine.
   build:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - run: rustup component add clippy rustfmt
@@ -24,6 +25,8 @@ jobs:
       - run: >
           cargo build --locked --release
           --target x86_64-apple-darwin --target aarch64-apple-darwin
+      # Arm Macs refuse to start a program without a valid signature. The linker adds one.
+      - run: codesign --verify target/aarch64-apple-darwin/release/sysntfy
       # The program contains the ntfy icon, whose license must come with it.
       - run: |
           for target in x86_64-apple-darwin aarch64-apple-darwin; do
