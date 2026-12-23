@@ -30,6 +30,9 @@ pub struct SettingsForm {
 
 const FIELD_MARGIN: Margin = Margin::symmetric(8, 5);
 
+/// `env!` reads the variable while compiling: Cargo sets it to the version in `Cargo.toml`.
+const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
+
 fn show_field(ui: &mut Ui, label: &str, field: TextEdit<'_>) {
     let label = ui.label(semibold(label));
     ui.add(field.margin(FIELD_MARGIN).desired_width(f32::INFINITY))
@@ -151,7 +154,10 @@ impl SettingsForm {
                 if let Some(error) = &self.error {
                     ui.colored_label(ALERT_COLOR, regular(error));
                 }
-                self.show_buttons(ui)
+                let request = self.show_buttons(ui);
+                ui.add_space(12.0);
+                ui.label(regular(VERSION).small().weak());
+                request
             })
             .inner
     }
@@ -159,7 +165,7 @@ impl SettingsForm {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{Context, Event, Key, Modifiers, RawInput};
+    use eframe::egui::{Context, Event, Key, Modifiers, RawInput, Shape};
 
     use super::*;
     use crate::config::tests::line;
@@ -192,6 +198,22 @@ mod tests {
             }
         }
         form.topics
+    }
+
+    #[test]
+    fn page_shows_the_running_version() {
+        let config = Config::from_input("https://ntfy.sh", &[line("cron")], "").unwrap();
+        let mut form = SettingsForm::new(&config);
+
+        let output = Context::default().run_ui(RawInput::default(), |ui| {
+            form.show(ui);
+        });
+
+        let shown = output.shapes.iter().any(
+            |clipped| matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == VERSION),
+        );
+        output.drop_without_applying_deltas();
+        assert!(shown);
     }
 
     #[test]

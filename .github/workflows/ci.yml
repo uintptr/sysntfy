@@ -1,0 +1,86 @@
+# Checks and builds every change. When a push to main raises the version in Cargo.toml, the builds
+# are also published as a GitHub release, which is what install.sh downloads.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      matrix:
+        runner: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  build:
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+          # A program only runs on a glibc at least as new as the one it was built with, so the
+          # Linux builds use an older Debian than the runners.
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            container: rust:1-bookworm
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            container: rust:1-bookworm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add "$TARGET"
+      - run: cargo build --locked --release --target "$TARGET"
+      # The program contains the ntfy icon, whose license must come with it.
+      - run: >
+          tar -czf "sysntfy-$TARGET.tar.gz"
+          -C "$PWD/target/$TARGET/release" sysntfy
+          -C "$PWD/assets" ntfy-LICENSE
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: sysntfy-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish a release if this version has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[0].version')"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already released"
+            exit 0
+          fi
+          cd dist
+          for archive in *.tar.gz; do
+            sha256sum "$archive" >"$archive.sha256"
+          done
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes ./*
