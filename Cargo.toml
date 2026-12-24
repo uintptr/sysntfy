@@ -5,6 +5,10 @@ edition = "2024"
 rust-version = "1.95"
 description = "Dock and menu bar client for ntfy notifications"
 
+[features]
+# Test of a native window for Window Maker, instead of the one drawn with egui. Linux only.
+wings = []
+
 [dependencies]
 anyhow = "1.0"
 directories = "6.0"

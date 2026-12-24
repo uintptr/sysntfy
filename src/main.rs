@@ -3,10 +3,22 @@
 //! * `backend` - Messages, settings, and the connection to the server, without any user interface
 //! * `dock` - The native menu bar icon or dock tile
 //! * `ui` - The window, which shows a `backend` session
+//! * `wings` - A test of a native window for Window Maker, instead of `ui`
 
+#[cfg_attr(
+    all(target_os = "linux", feature = "wings"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "the test does not show everything yet"
+    )
+)]
 mod backend;
 mod dock;
+#[cfg(not(all(target_os = "linux", feature = "wings")))]
 mod ui;
+#[cfg(all(target_os = "linux", feature = "wings"))]
+mod wings;
 
 use std::{fs::DirBuilder, io, os::unix::fs::DirBuilderExt, path::Path};
 
@@ -14,6 +26,8 @@ use anyhow::{Context, Result};
 use directories::ProjectDirs;
 
 use crate::backend::Paths;
+#[cfg(all(target_os = "linux", feature = "wings"))]
+use crate::wings as ui;
 
 /// Create a directory that other users of this computer cannot read.
 fn create_private_directory(path: &Path) -> io::Result<()> {
