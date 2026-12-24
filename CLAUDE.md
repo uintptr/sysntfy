@@ -1,3 +1,4 @@
 # CLAUDE.md
 
 @CLAUDE_RUST.md
+@CLAUDE_SWIFT.md

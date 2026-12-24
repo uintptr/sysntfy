@@ -1,0 +1,103 @@
+import Foundation
+import Network
+
+@testable import SysntfyCore
+
+/// A minimal message.
+func sample(_ id: String, time: Int = Int(Date.now.timeIntervalSince1970), priority: Int = 3)
+    -> Message
+{
+    Message(id: id, time: time, topic: "cron", text: "body", priority: priority)
+}
+
+func configuration(server: String, topics: String = "cron", token: String = "") throws
+    -> Configuration
+{
+    var configuration = Configuration()
+    try configuration.setServer(server)
+    try configuration.addTopics(topics)
+    configuration.setToken(token)
+    return configuration
+}
+
+/// Run a test with a directory that is deleted afterwards.
+func withDirectory<Result>(
+    isolation: isolated (any Actor)? = #isolation, _ test: (URL) async throws -> Result
+) async throws -> Result {
+    let directory = URL.temporaryDirectory.appending(path: "sysntfy-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    return try await test(directory)
+}
+
+/// A web server on this computer that gives every request the same reply.
+final class LocalServer: Sendable {
+    enum AfterReply {
+        case close
+        case stayOpen
+    }
+
+    let address: String
+    /// The requests, as they were received.
+    let requests: AsyncStream<String>
+    private let listener: NWListener
+
+    init(reply: String, body: Data = Data(), after: AfterReply = .close) async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        let (requests, received) = AsyncStream<String>.makeStream()
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            Self.receive(connection, Data()) { request in
+                received.yield(request)
+                connection.send(
+                    content: Data(reply.utf8) + body, isComplete: after == .close,
+                    completion: .contentProcessed { _ in
+                        if after == .close { connection.cancel() }
+                    })
+            }
+        }
+        let (ready, isReady) = AsyncStream<Void>.makeStream()
+        listener.stateUpdateHandler = { state in
+            if state == .ready { isReady.finish() }
+        }
+        listener.start(queue: .global())
+        for await _ in ready {}
+        self.listener = listener
+        self.requests = requests
+        address = "http://127.0.0.1:\(listener.port!.rawValue)"
+    }
+
+    deinit {
+        listener.cancel()
+    }
+
+    /// Read until the request is complete: its head, then as much as `Content-Length` says.
+    private static func receive(
+        _ connection: NWConnection, _ start: Data, done: @escaping @Sendable (String) -> Void
+    ) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
+            guard let data else { return }
+            let all = start + data
+            let text = String(decoding: all, as: UTF8.self)
+            if let head = text.firstRange(of: "\r\n\r\n") {
+                let length = text.firstMatch(of: /(?i)content-length: (\d+)/)
+                    .flatMap { Int($0.output.1) }
+                if text[head.upperBound...].utf8.count >= length ?? 0 {
+                    return done(text)
+                }
+            }
+            receive(connection, all, done: done)
+        }
+    }
+}
+
+extension AsyncSequence {
+    /// Wait for a number of elements.
+    func first(_ count: Int) async throws -> [Element] {
+        var elements: [Element] = []
+        for try await element in self.prefix(count) {
+            elements.append(element)
+        }
+        return elements
+    }
+}

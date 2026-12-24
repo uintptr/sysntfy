@@ -1,0 +1,83 @@
+import Foundation
+
+/// Why a server did not do what it was asked.
+enum ServerError: LocalizedError {
+    case denied
+    case status(Int)
+    case closed
+
+    var errorDescription: String? {
+        switch self {
+        case .denied: "Access denied: check the token."
+        case .status(let code): "The server answered with error \(code)."
+        case .closed: "The server closed the connection."
+        }
+    }
+
+    /// Throw an error unless the response reports success.
+    static func check(_ response: URLResponse) throws {
+        guard let response = response as? HTTPURLResponse else { return }
+        switch response.statusCode {
+        case 200..<300: return
+        case 401, 403: throw denied
+        case let code: throw status(code)
+        }
+    }
+}
+
+extension URLSession {
+    /// A session that keeps nothing on disk.
+    ///
+    /// - Parameters:
+    ///   - silence: Seconds without any data after which the connection counts as dead
+    ///   - total: Seconds that a whole request may take, if limited
+    static func ephemeral(silence: TimeInterval, total: TimeInterval? = nil) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = silence
+        if let total {
+            configuration.timeoutIntervalForResource = total
+        }
+        return URLSession(configuration: configuration)
+    }
+}
+
+extension URLRequest {
+    /// Identify the user, if there is a token.
+    mutating func authorize(with token: Token?) {
+        if let token {
+            setValue("Bearer \(token.secret)", forHTTPHeaderField: "Authorization")
+        }
+    }
+
+    /// The request behind an answer button, or `nil` if its address is unusable.
+    init?(_ action: HTTPAction) {
+        guard let url = webURL(action.url) else { return nil }
+        self.init(url: url)
+        httpMethod = action.method
+        for (name, value) in action.headers {
+            setValue(value, forHTTPHeaderField: name)
+        }
+        // Methods such as GET must not have a body, not even an empty one.
+        if !action.body.isEmpty {
+            httpBody = Data(action.body.utf8)
+        }
+    }
+
+    /// Asks the server to remove a message from all other devices.
+    ///
+    /// The server only passes the request on: its own copy stays until it expires.
+    init?(deleting message: Message, using configuration: Configuration) {
+        guard let server = URL(string: configuration.server) else { return nil }
+        self.init(url: server.appending(components: message.topic, message.sequence))
+        httpMethod = "DELETE"
+        authorize(with: configuration.token)
+    }
+
+    private static let session = URLSession.ephemeral(silence: 20, total: 20)
+
+    /// Send the request, and throw an error unless the server accepts it.
+    func send() async throws {
+        let (_, response) = try await Self.session.data(for: self)
+        try ServerError.check(response)
+    }
+}
