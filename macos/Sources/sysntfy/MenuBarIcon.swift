@@ -24,7 +24,8 @@ enum MenuBarIcon {
     /// - Parameters:
     ///   - count: Number of unread messages
     ///   - isOnline: Whether the server is reachable; the logo is faded if not
-    static func draw(count: Int, isOnline: Bool) -> NSImage {
+    ///   - minWidth: Adds empty room on the right if the icon would be narrower than this
+    static func draw(count: Int, isOnline: Bool, minWidth: CGFloat = 0) -> NSImage {
         let font = NSFont.boldSystemFont(ofSize: 9)
         let label = NSAttributedString(
             string: count > maxCount ? "\(maxCount)+" : "\(count)",
@@ -34,7 +35,7 @@ enum MenuBarIcon {
         let badge = NSRect(
             x: badgeLeft, y: height - badgeHeight,
             width: max(labelWidth + 2 * badgePadding, badgeHeight), height: badgeHeight)
-        let width = count > 0 ? badge.maxX : logoSize
+        let width = max(count > 0 ? badge.maxX : logoSize, minWidth)
         let logo = logo
         // AppKit runs this for every display it draws on, so the icon is sharp on all of them.
         return NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in

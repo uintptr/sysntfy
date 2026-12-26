@@ -14,6 +14,12 @@ struct HistoryView: View {
             } else {
                 FittingHeight(max: 620) { list }
             }
+            // Below the list, so that the "Delete" buttons stay under the mouse when it appears.
+            if let reason = session.failedDeletion {
+                Text("Deleted on this Mac only. \(reason)")
+                    .foregroundStyle(.red)
+                    .padding(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
+            }
         }
         .frame(width: 420)
     }
@@ -36,34 +42,41 @@ struct HistoryView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Notifications").font(.title2.bold())
-                Spacer()
-                if !session.messages.isEmpty {
-                    Button("Mark All Read", action: session.markAllRead)
-                        .disabled(session.unread.count == 0)
-                }
-                Button("Settings", systemImage: "gearshape", action: openSettings)
-                    .labelStyle(.iconOnly)
-                    .help("Settings")
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Notifications").font(.title3.bold())
+                // Always one line, so that the list below it stays where it is.
+                Text(status)
+                    .font(.subheadline)
+                    .foregroundStyle(isOffline ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    .lineLimit(1)
+                    .help(status)
             }
-            status
-            if let reason = session.failedDeletion {
-                Text("Deleted on this Mac only. \(reason)").foregroundStyle(.red)
-            }
+            Spacer()
+            Button("Mark All as Read", systemImage: "checkmark.circle", action: session.markAllRead)
+                .disabled(session.unread.count == 0)
+                .help("Mark All as Read")
+            Button("Settings", systemImage: "gearshape", action: openSettings)
+                .help("Settings")
         }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .imageScale(.large)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
-    @ViewBuilder private var status: some View {
+    private var isOffline: Bool {
+        if case .offline = session.status { true } else { false }
+    }
+
+    private var status: String {
         switch session.status {
-        case .online: EmptyView()
-        case .noTopics where session.messages.isEmpty: EmptyView()
-        case .noTopics: Text("No topics yet. Add one in the settings.").foregroundStyle(.secondary)
-        case .connecting: Text("Connecting…").foregroundStyle(.secondary)
-        case .offline(let reason): Text("Offline. \(reason)").foregroundStyle(.red)
+        case .online where session.unread.count > 0: "\(session.unread.count) unread"
+        case .online: "No unread notifications"
+        case .noTopics: "No topics"
+        case .connecting: "Connecting…"
+        case .offline(let reason): "Offline. \(reason)"
         }
     }
 

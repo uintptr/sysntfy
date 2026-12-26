@@ -1935,3 +1935,13 @@ enum Emoji {
         zzz 💤
         """
 }
+
+extension Character {
+    /// Whether this is drawn as a color picture.
+    ///
+    /// Unicode also counts digits and signs such as "©" as emoji, which are normal text unless
+    /// U+FE0F follows them.
+    var isEmoji: Bool {
+        unicodeScalars.contains { $0.properties.isEmojiPresentation || $0 == "\u{fe0f}" }
+    }
+}

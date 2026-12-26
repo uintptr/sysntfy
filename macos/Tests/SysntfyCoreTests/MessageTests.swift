@@ -47,6 +47,28 @@ private func parse(_ line: String) throws -> StreamLine {
         #expect(try parse(#"{"id":"a","time":5,"event":"\#(name)","topic":"t"}"#) == expected)
     }
 
+    @Test(arguments: [
+        ("\u{1F916} Backup", [], "\u{1F916}", "Backup"),
+        ("\u{1F916}Backup", [], "\u{1F916}", "Backup"),
+        ("Backup", ["tada", "nas"], "\u{1F389}", "Backup"),
+        ("Backup \u{1F389}", [], nil, "Backup \u{1F389}"),
+        ("Both", ["warning", "tada"], "\u{26A0}\u{FE0F}", "\u{1F389} Both"),
+        ("3 files, \u{A9} 2026", [], nil, "3 files, \u{A9} 2026"),
+        ("\u{1F916}", [], "\u{1F916}", "cron"),
+        (nil, ["tada"], "\u{1F389}", "cron"),
+        (nil, [], nil, "cron"),
+    ])
+    func headingShowsTheFirstEmojiAsPicture(
+        title: String?, tags: [String], emoji: String?, expected: String
+    ) {
+        var message = sample("a")
+        message.title = title
+        message.tags = tags
+
+        #expect(message.heading.emoji == emoji)
+        #expect(message.heading.title == expected)
+    }
+
     @Test func emojiAreSeparateFromLabels() {
         var message = sample("a")
         message.tags = ["warning", "backup", "tada"]
@@ -70,7 +92,7 @@ private func parse(_ line: String) throws -> StreamLine {
 
         #expect(
             message.buttons == [
-                .open(label: "Open link", url: try #require(URL(string: "https://a.example"))),
+                .open(label: "Open Link", url: try #require(URL(string: "https://a.example"))),
                 .open(label: "View", url: try #require(URL(string: "https://b.example"))),
                 .send(label: "Yes", index: 4),
                 .copy(label: "Code", text: "42"),

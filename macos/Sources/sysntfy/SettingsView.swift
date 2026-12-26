@@ -40,11 +40,11 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("On This Mac") {
+            Section("General") {
                 Toggle("Open at login", isOn: $form.opensAtLogin)
                 message(form.loginError)
+                LabeledContent("Version", value: version)
             }
-            LabeledContent("Version", value: version)
         }
         .formStyle(.grouped)
         .frame(width: 480)
@@ -66,6 +66,7 @@ struct SettingsView: View {
 
     private func topicRow(_ topic: Topic) -> some View {
         HStack {
+            TopicTile(topic: topic.name, size: 20).opacity(topic.isEnabled ? 1 : 0.4)
             Text(topic.name).foregroundStyle(topic.isEnabled ? .primary : .secondary)
             Spacer()
             Button("Remove", systemImage: "minus.circle") { form.remove(topic) }

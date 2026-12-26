@@ -121,9 +121,28 @@ extension Message {
         tags.compactMap(Emoji.named).joined()
     }
 
+    /// The emoji to show as a picture, and the title without it.
+    ///
+    /// The emoji is the first one of the tags, or one at the start of the title. Any others stay
+    /// in the title. A message without a title gets the name of its topic.
+    public var heading: (emoji: String?, title: String) {
+        var text = [emoji, title ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+        var picture: String?
+        if let first = text.first, first.isEmoji {
+            picture = String(text.removeFirst())
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (picture, text.isEmpty ? topic : text)
+    }
+
     /// The tags that are not emoji shortcodes.
     public var labels: [String] {
         tags.filter { Emoji.named($0) == nil }
+    }
+
+    /// When the message was published.
+    public var date: Date {
+        Date(timeIntervalSince1970: TimeInterval(time))
     }
 
     /// How long ago the message was published, such as "5m" or "3h".
@@ -156,7 +175,7 @@ extension Message {
             webURL(url).map { .open(label: label, url: $0) }
         }
         let links = [
-            click.flatMap { open("Open link", $0) },
+            click.flatMap { open("Open Link", $0) },
             attachment.flatMap { open($0.name, $0.url) },
         ]
         let answers = actions.enumerated().map { index, action -> MessageButton? in

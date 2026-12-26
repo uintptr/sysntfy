@@ -28,20 +28,27 @@ final class MenuBarItem: NSObject, NSPopoverDelegate {
         update()
     }
 
+    private func draw() {
+        let isOnline = session.status == .online
+        let count = session.unread.count
+        // The popover stays centered below the icon, which gets narrower as the count goes down.
+        // Keep its width meanwhile, so that "Delete" does not move away from the mouse.
+        let minWidth = popover.isShown ? item.button?.image?.size.width ?? 0 : 0
+        item.button?.image = MenuBarIcon.draw(count: count, isOnline: isOnline, minWidth: minWidth)
+        let state =
+            switch (isOnline, count) {
+            case (false, _): "offline"
+            case (true, 0): "no unread messages"
+            case (true, _): "\(count) unread"
+            }
+        item.button?.toolTip = "ntfy: \(state)"
+        item.button?.setAccessibilityLabel("ntfy: \(state)")
+    }
+
     /// Draw the icon now, and again whenever something that it shows has changed.
     private func update() {
         withObservationTracking {
-            let isOnline = session.status == .online
-            let count = session.unread.count
-            item.button?.image = MenuBarIcon.draw(count: count, isOnline: isOnline)
-            let state =
-                switch (isOnline, count) {
-                case (false, _): "offline"
-                case (true, 0): "no unread messages"
-                case (true, _): "\(count) unread"
-                }
-            item.button?.toolTip = "ntfy: \(state)"
-            item.button?.setAccessibilityLabel("ntfy: \(state)")
+            draw()
         } onChange: { [weak self] in
             // This runs just before the change, so wait until it is done.
             Task { @MainActor in self?.update() }
@@ -73,6 +80,7 @@ final class MenuBarItem: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         popover.contentViewController = nil
         session.unloadHistory()
+        draw()
     }
 
     private func showMenu() {
