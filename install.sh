@@ -1,12 +1,13 @@
 #!/bin/sh
-# Install or update sysntfy from its latest GitHub release:
+# Install or update the macOS app from its latest GitHub release, and start it:
 #
 #   curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh
 #
-# The program goes to ~/.local/bin, or to $SYSNTFY_INSTALL_DIR if it is set.
+# The app goes to /Applications, or to $SYSNTFY_INSTALL_DIR if it is set.
 set -eu
 
 releases=https://github.com/uintptr/sysntfy/releases
+archive=sysntfy-macos.tar.gz
 
 fail() {
     echo "sysntfy: $1" >&2
@@ -21,11 +22,9 @@ download() {
 # Everything runs from this function, called on the last line, so that a download of this script
 # that stops halfway does nothing.
 main() {
-    case "$(uname -s)-$(uname -m)" in
-        Darwin-arm64) target=aarch64-apple-darwin ;;
-        Darwin-x86_64) target=x86_64-apple-darwin ;;
-        *) fail "there is no build for $(uname -s) on $(uname -m)" ;;
-    esac
+    [ "$(uname -s)" = Darwin ] || fail "there is only a download for macOS"
+    macos=$(sw_vers -productVersion)
+    [ "${macos%%.*}" -ge 14 ] || fail "this needs macOS 14 or newer, not $macos"
 
     # GitHub redirects this address to the one of the latest release, which ends in its tag.
     latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$releases/latest") ||
@@ -36,34 +35,32 @@ main() {
         *) fail "nothing has been released yet" ;;
     esac
 
-    directory=${SYSNTFY_INSTALL_DIR:-$HOME/.local/bin}
+    directory=${SYSNTFY_INSTALL_DIR:-/Applications}
     mkdir -p "$directory"
-    # Inside the destination, so that the last step is a rename. That replaces the program in one
-    # step, even while it is running.
+    [ -w "$directory" ] || fail "you cannot write to $directory, so set SYSNTFY_INSTALL_DIR"
+    # Inside the destination, so that the last step is only a rename.
     temporary=$(mktemp -d "$directory/.sysntfy.XXXXXX")
     trap 'rm -rf "$temporary"' EXIT
     trap 'exit 1' HUP INT TERM
 
-    archive=sysntfy-$target.tar.gz
     download "$releases/download/$tag/$archive" "$temporary/$archive"
     download "$releases/download/$tag/$archive.sha256" "$temporary/$archive.sha256"
-    if command -v sha256sum >/dev/null; then
-        checksum=sha256sum
-    else
-        checksum='shasum -a 256'
-    fi
-    # Not quoted, because it can be a command with arguments.
-    (cd "$temporary" && $checksum -c "$archive.sha256" >/dev/null) ||
+    (cd "$temporary" && shasum -a 256 -c "$archive.sha256" >/dev/null) ||
         fail "$archive is damaged, please try again"
-    tar -xzf "$temporary/$archive" -C "$temporary" sysntfy
-    mv -f "$temporary/sysntfy" "$directory/sysntfy"
+    tar -xzf "$temporary/$archive" -C "$temporary"
 
-    echo "Installed sysntfy ${tag#v} in $directory"
-    case ":$PATH:" in
-        *":$directory:"*) ;;
-        *) echo "Add $directory to your PATH to start it by name." ;;
-    esac
-    echo "If an older version is running, quit it from its settings and start sysntfy again."
+    # Quit the app wherever it was started from: `open` would only bring a running one to the front.
+    running='/sysntfy\.app/Contents/MacOS/sysntfy$'
+    pkill -U "$(id -u)" -f "$running" || true
+    while pgrep -U "$(id -u)" -f "$running" >/dev/null; do
+        sleep 0.1
+    done
+
+    app=$directory/sysntfy.app
+    rm -rf "$app"
+    mv "$temporary/sysntfy.app" "$app"
+    open "$app"
+    echo "Installed sysntfy ${tag#v} in $app"
 }
 
 main

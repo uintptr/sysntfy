@@ -1,5 +1,5 @@
-# Checks and builds every change. When a push to main raises the version in Cargo.toml, the builds
-# are also published as a GitHub release, which is what install.sh downloads.
+# Checks every change, and builds the macOS app. When a push to main raises the version in
+# Cargo.toml, the app is also published as a GitHub release, which is what install.sh downloads.
 name: CI
 
 on:
@@ -21,23 +21,15 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
-      - run: >
-          cargo build --locked --release
-          --target x86_64-apple-darwin --target aarch64-apple-darwin
-      # Arm Macs refuse to start a program without a valid signature. The linker adds one.
-      - run: codesign --verify target/aarch64-apple-darwin/release/sysntfy
-      # The program contains the ntfy icon, whose license must come with it.
-      - run: |
-          for target in x86_64-apple-darwin aarch64-apple-darwin; do
-            tar -czf "sysntfy-$target.tar.gz" \
-              -C "$PWD/target/$target/release" sysntfy \
-              -C "$PWD/assets" ntfy-LICENSE
-          done
+      - run: swift test --package-path macos
+      - run: macos/build.sh --arch arm64 --arch x86_64
+      # Arm Macs refuse to start a program without a valid signature.
+      - run: codesign --verify --strict macos/.build/sysntfy.app
+      - run: tar --no-mac-metadata -czf sysntfy-macos.tar.gz -C macos/.build sysntfy.app
       - uses: actions/upload-artifact@v7
         with:
-          name: archives
-          path: sysntfy-*.tar.gz
+          name: app
+          path: sysntfy-macos.tar.gz
           if-no-files-found: error
 
   release:
@@ -50,8 +42,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: archives
-          path: dist
+          name: app
       - name: Publish a release if this version has none
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,8 +52,7 @@ jobs:
             echo "$tag is already released"
             exit 0
           fi
-          cd dist
-          for archive in *.tar.gz; do
-            sha256sum "$archive" >"$archive.sha256"
-          done
-          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes ./*
+          archive=sysntfy-macos.tar.gz
+          sha256sum "$archive" >"$archive.sha256"
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes \
+            "$archive" "$archive.sha256"
