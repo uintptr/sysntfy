@@ -5,20 +5,27 @@ and in the Window Maker dock on Linux.
 
 ## Install
 
-On macOS 14 or newer, with an Apple or Intel processor:
+First, get the source:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh
+git clone --branch main https://github.com/uintptr/sysntfy.git
+cd sysntfy
 ```
 
-This installs the latest release in `/Applications` and starts it. Run the same command again to
-update. To install somewhere else, set `SYSNTFY_INSTALL_DIR`:
+On macOS, with Xcode (27.3 is known to work), this builds the app, installs it in `/Applications`,
+and starts it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | SYSNTFY_INSTALL_DIR=/some/directory sh
+macos/install.sh
 ```
 
-There is no download for Linux at the moment, but you can [build it yourself](#build-from-source).
+On Linux, with [Rust](https://rustup.rs) 1.95 or newer:
+
+```sh
+cargo run --release
+```
+
+To update, run `git pull` and then the same command again.
 
 ## Use
 
@@ -39,34 +46,10 @@ other devices.
 
 On macOS, the settings and notifications are stored in `~/Library/Application Support/sysntfy`.
 
-## Build from source
+## Version
 
-```sh
-git clone --branch main https://github.com/uintptr/sysntfy.git
-cd sysntfy
-```
-
-On macOS, with Xcode 16 or newer, this builds the app, installs it in `/Applications`, and starts it:
-
-```sh
-macos/install.sh
-```
-
-On Linux, with [Rust](https://rustup.rs) 1.95 or newer:
-
-```sh
-cargo run --release
-```
-
-## Release
-
-The version of both apps comes from `Cargo.toml`. To release a new one:
-
-1. Change `version` in `Cargo.toml`.
-2. Run `cargo build`, which also updates `Cargo.lock`.
-3. Commit both files and push to `main`.
-
-GitHub Actions then runs the checks, builds the macOS app, and publishes the release.
+Both apps have the version in `Cargo.toml`. After changing it there, run `cargo build`, which also
+updates `Cargo.lock`, and commit both files.
 
 ## Credits
 
