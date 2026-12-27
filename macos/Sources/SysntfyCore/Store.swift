@@ -167,9 +167,26 @@ final class Store {
         try run("UPDATE messages SET read = 1 WHERE id = ?", [.text(id)])
     }
 
-    /// Mark every message as read.
-    func markAllRead() throws {
-        try run("UPDATE messages SET read = 1 WHERE read = 0")
+    /// Condition for the messages that quiet hours do not hide, with ``values(for:)``.
+    ///
+    /// `CASE` makes sure that SQLite does not look for the topic in the empty body of a deleted
+    /// message, which would be an error.
+    private static let isVisible = """
+        CASE WHEN priority < ? AND body != '' THEN NOT EXISTS (
+            SELECT 1 FROM json_each(?) WHERE key = json_extract(body, '$.topic') AND value <= time
+        ) ELSE 1 END
+        """
+
+    private func values(for quiet: [String: QuietPeriod]) throws -> [Value] {
+        let starts = quiet.mapValues { Int($0.start.timeIntervalSince1970) }
+        let json = String(decoding: try JSONEncoder().encode(starts), as: UTF8.self)
+        return [.integer(Message.urgentPriority), .text(json)]
+    }
+
+    /// Mark every message as read, except the ones that quiet hours hide.
+    func markAllRead(during quiet: [String: QuietPeriod] = [:]) throws {
+        try run(
+            "UPDATE messages SET read = 1 WHERE read = 0 AND \(Self.isVisible)", values(for: quiet))
     }
 
     /// Delete one message.
@@ -180,24 +197,27 @@ final class Store {
         try run("UPDATE messages SET read = 1, body = '' WHERE id = ?", [.text(id)])
     }
 
-    /// Count the unread messages.
-    func unread() throws -> Unread {
+    /// Count the unread messages, except the ones that quiet hours hide.
+    func unread(during quiet: [String: QuietPeriod] = [:]) throws -> Unread {
         let summary = try run(
-            "SELECT COUNT(*), COALESCE(MAX(priority), 0) FROM messages WHERE read = 0"
+            """
+            SELECT COUNT(*), COALESCE(MAX(priority), 0) FROM messages
+            WHERE read = 0 AND \(Self.isVisible)
+            """, values(for: quiet)
         ) {
             Unread(count: $0.integer(0), isUrgent: $0.integer(1) >= Message.urgentPriority)
         }
         return summary.first ?? Unread()
     }
 
-    /// Load the newest messages, newest first.
-    func recent(limit: Int) throws -> [StoredMessage] {
+    /// Load the newest messages, newest first, except the ones that quiet hours hide.
+    func recent(limit: Int, during quiet: [String: QuietPeriod] = [:]) throws -> [StoredMessage] {
         let decoder = JSONDecoder()
         return try run(
             """
-            SELECT body, read FROM messages WHERE body != ''
+            SELECT body, read FROM messages WHERE body != '' AND \(Self.isVisible)
             ORDER BY time DESC, sequence DESC LIMIT ?
-            """, [.integer(limit)]
+            """, values(for: quiet) + [.integer(limit)]
         ) {
             StoredMessage(
                 message: try decoder.decode(Message.self, from: $0.data(0)),

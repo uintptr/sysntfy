@@ -29,6 +29,32 @@ extension Store {
         #expect(try store.unread() == Unread())
     }
 
+    @Test func quietHoursHideNewMessagesOfTheirTopic() throws {
+        func work(_ id: String, time: Int, priority: Int = 3) -> Message {
+            var message = sample(id, time: time, priority: priority)
+            message.topic = "work"
+            return message
+        }
+        // The quiet hours of the other topic, "cron", started later.
+        let quiet = ["work": 10, "cron": 14].mapValues {
+            QuietPeriod(start: Date(timeIntervalSince1970: $0), end: nil)
+        }
+        let store = try store(
+            work("before", time: 9), work("hidden", time: 10),
+            work("urgent", time: 11, priority: 4), work("deleted", time: 12),
+            sample("other", time: 13), sample("other-hidden", time: 14))
+        try store.delete(id: "deleted")
+
+        #expect(
+            try store.recent(limit: 10, during: quiet).map(\.id) == ["other", "urgent", "before"])
+        #expect(try store.unread(during: quiet) == Unread(count: 3, isUrgent: true))
+
+        try store.markAllRead(during: quiet)
+        #expect(try store.unread(during: quiet) == Unread())
+        #expect(try store.unread() == Unread(count: 2, isUrgent: false))
+        #expect(try store.ids() == ["other-hidden", "other", "urgent", "hidden", "before"])
+    }
+
     @Test func redeliveredMessageStaysRead() throws {
         let store = try store(sample("a"))
         try store.markRead(id: "a")

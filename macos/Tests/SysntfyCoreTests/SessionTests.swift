@@ -72,6 +72,41 @@ private func eventually(_ condition: () -> Bool) async throws {
         }
     }
 
+    @Test func hiddenMessagesShowUpAfterTheQuietHours() async throws {
+        try await withDirectory { directory in
+            let morning = try #require(
+                Calendar.current.date(minutesAfterMidnight: 9 * 60, on: .now))
+            var time = morning - 60
+            let session = try Session(directory: directory, now: { time })
+            var settings = try configuration(server: deadServer, topics: "cron work")
+            settings.topics[1].quietHours = quietHours(days: [])
+            try session.save(settings)
+            session.loadHistory()
+            let now = Int(time.timeIntervalSince1970)
+            var work = sample("work", time: now)
+            work.topic = "work"
+
+            session.receive(work, sample("cron", time: now))
+            session.markAllRead()
+            #expect(session.quietPeriods.mapValues(\.end) == ["work": morning])
+            #expect(session.ids == ["cron"])
+            #expect(session.unread.count == 0)
+
+            time = morning
+            session.receive(.online)
+            #expect(session.quietPeriods.isEmpty)
+            #expect(session.ids == ["cron", "work"])
+            #expect(session.unread.count == 1)
+
+            time = morning - 60
+            session.receive(.online)
+            #expect(session.ids == ["cron"])
+            settings.topics[1].quietHours.isEnabled = false
+            try session.save(settings)
+            #expect(session.ids == ["cron", "work"])
+        }
+    }
+
     @Test func olderMessagesAreLoadedPageByPage() async throws {
         try await withDirectory { directory in
             let session = try Session(directory: directory)

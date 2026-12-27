@@ -70,10 +70,23 @@ struct HistoryView: View {
         if case .offline = session.status { true } else { false }
     }
 
+    private var unread: String {
+        session.unread.count > 0 ? "\(session.unread.count) unread" : "No unread notifications"
+    }
+
+    /// Explains why there may be messages that are not in the list.
+    private var quiet: String? {
+        guard let (topic, period) = session.quietPeriods.first else { return nil }
+        guard session.quietPeriods.count == 1 else {
+            return "\(session.quietPeriods.count) quiet topics"
+        }
+        guard let end = period.end else { return "\(topic) is quiet" }
+        return "\(topic) is quiet until \(end.formatted(.dateTime.weekday().hour().minute()))"
+    }
+
     private var status: String {
         switch session.status {
-        case .online where session.unread.count > 0: "\(session.unread.count) unread"
-        case .online: "No unread notifications"
+        case .online: [unread, quiet].compactMap { $0 }.joined(separator: " · ")
         case .noTopics: "No topics"
         case .connecting: "Connecting…"
         case .offline(let reason): "Offline. \(reason)"
@@ -92,23 +105,5 @@ struct HistoryView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 12)
         }
-    }
-}
-
-/// Makes a scrolling list as tall as its content, up to a limit. By itself, it takes any height.
-private struct FittingHeight: Layout {
-    let max: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        // Without a proposed height, a list answers with the height of its content.
-        let content = subviews.first?.sizeThatFits(.init(width: proposal.width, height: nil))
-        return CGSize(
-            width: proposal.width ?? content?.width ?? 0, height: min(content?.height ?? 0, max))
-    }
-
-    func placeSubviews(
-        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-    ) {
-        subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
     }
 }

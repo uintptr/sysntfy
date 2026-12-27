@@ -26,8 +26,21 @@ public struct Topic: Equatable, Sendable, Codable, Identifiable {
     public let name: String
     /// Whether to show messages from this topic, rather than ignore them.
     public var isEnabled = true
+    /// When to hide new messages from this topic until later.
+    public var quietHours = QuietHours()
 
     public var id: String { name }
+}
+
+extension Topic {
+    /// Swift would write this by itself, but then refuse files from before there were quiet hours.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        name = try values.decode(String.self, forKey: .name)
+        isEnabled = try values.decode(Bool.self, forKey: .isEnabled)
+        quietHours =
+            try values.decodeIfPresent(QuietHours.self, forKey: .quietHours) ?? QuietHours()
+    }
 }
 
 /// Why something typed in the settings was refused.
@@ -87,6 +100,11 @@ public struct Configuration: Equatable, Sendable, Codable {
             }
         }
         topics = added
+    }
+
+    /// The quiet hours in progress at a time, by topic.
+    func quietPeriods(at now: Date) -> [String: QuietPeriod] {
+        topics.reduce(into: [:]) { $0[$1.name] = $1.quietHours.period(at: now) }
     }
 
     /// Whether messages from a topic are to be discarded.

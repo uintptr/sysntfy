@@ -41,6 +41,7 @@ import Testing
             var configuration = try configuration(
                 server: "https://ntfy.example", topics: "a b", token: "tk_secret")
             configuration.topics[1].isEnabled = false
+            configuration.topics[0].quietHours = quietHours(from: 1, to: 2, days: [3])
 
             try configuration.save(to: directory)
             try configuration.save(to: directory)
@@ -52,6 +53,16 @@ import Testing
             let file = directory.appending(path: "config.json").path()
             let attributes = try FileManager.default.attributesOfItem(atPath: file)
             #expect(attributes[.posixPermissions] as? Int == 0o600)
+        }
+    }
+
+    @Test func fileFromBeforeThereWereQuietHoursIsRead() async throws {
+        try await withDirectory { directory in
+            let old = #"{"server":"https://a.example","topics":[{"name":"b","isEnabled":true}]}"#
+            try Data(old.utf8).write(to: directory.appending(path: "config.json"))
+
+            let expected = try configuration(server: "https://a.example", topics: "b")
+            #expect(try Configuration.load(from: directory) == expected)
         }
     }
 

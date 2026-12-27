@@ -63,14 +63,9 @@ final class SettingsForm {
         topicError = change { $0.topics.removeAll { $0.id == topic.id } }
     }
 
-    /// Show or ignore the messages of a topic.
-    func enable(_ topic: Topic, _ isEnabled: Bool) {
-        topicError = change { configuration in
-            for index in configuration.topics.indices
-            where configuration.topics[index].id == topic.id {
-                configuration.topics[index].isEnabled = isEnabled
-            }
-        }
+    /// Replace the settings of a topic.
+    func update(_ topic: Topic) {
+        topicError = change { $0.topics = $0.topics.map { $0.id == topic.id ? topic : $0 } }
     }
 
     /// Whether macOS starts the app when the user logs in. macOS keeps this setting itself.

@@ -13,6 +13,14 @@ struct SettingsView: View {
     @FocusState private var focus: Field?
 
     var body: some View {
+        // Leave room for the title bar.
+        FittingHeight(max: (NSScreen.main?.visibleFrame.height ?? 800) - 40) { sections }
+            .frame(width: 580)
+            // Leaving a field is enough to save it, as in the settings of macOS.
+            .onChange(of: focus, form.saveServer)
+    }
+
+    private var sections: some View {
         Form {
             Section("Server") {
                 TextField("Address", text: $form.server, prompt: Text(verbatim: "https://ntfy.sh"))
@@ -24,7 +32,11 @@ struct SettingsView: View {
                 message(form.serverError)
             }
             Section {
-                ForEach(form.topics) { topicRow($0) }
+                ForEach(form.topics) { topic in
+                    TopicRow(topic: Binding(get: { topic }, set: form.update)) {
+                        form.remove(topic)
+                    }
+                }
                 HStack {
                     TextField("New topic", text: $form.newTopic, prompt: Text("Add a topic"))
                         .labelsHidden()
@@ -35,10 +47,16 @@ struct SettingsView: View {
             } header: {
                 Text("Topics")
             } footer: {
-                Text("Turn a topic off to ignore its new messages for now.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(
+                    """
+                    Turn a topic off to ignore its new messages for now. The moon sets quiet hours: \
+                    new messages stay hidden until they end, except for high-priority ones.
+                    """
+                )
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             Section("General") {
                 Toggle("Open at login", isOn: $form.opensAtLogin)
@@ -47,11 +65,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
-        .frame(minHeight: 460)
-        .fixedSize(horizontal: false, vertical: true)
-        // Leaving a field is enough to save it, as in the settings of macOS.
-        .onChange(of: focus, form.saveServer)
     }
 
     private var version: String {
@@ -61,24 +74,6 @@ struct SettingsView: View {
     @ViewBuilder private func message(_ error: String?) -> some View {
         if let error {
             Text(error).foregroundStyle(.red)
-        }
-    }
-
-    private func topicRow(_ topic: Topic) -> some View {
-        HStack {
-            TopicTile(topic: topic.name, size: 20).opacity(topic.isEnabled ? 1 : 0.4)
-            Text(topic.name).foregroundStyle(topic.isEnabled ? .primary : .secondary)
-            Spacer()
-            Button("Remove", systemImage: "minus.circle") { form.remove(topic) }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .help("Remove")
-            Toggle(
-                "Show messages from \(topic.name)",
-                isOn: Binding(get: { topic.isEnabled }, set: { form.enable(topic, $0) })
-            )
-            .labelsHidden()
-            .toggleStyle(.switch)
         }
     }
 }

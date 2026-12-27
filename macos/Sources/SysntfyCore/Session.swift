@@ -45,6 +45,9 @@ public final class Session {
     public private(set) var unread = Unread()
     /// The loaded messages, newest first.
     public private(set) var messages: [StoredMessage] = []
+    /// The quiet hours in progress, by topic. The messages that they hide are not in ``unread`` or
+    /// ``messages``.
+    public private(set) var quietPeriods: [String: QuietPeriod] = [:]
     /// Why the last deletion did not reach the server, if it failed.
     public private(set) var failedDeletion: String?
     /// Icons and pictures of messages.
@@ -60,19 +63,23 @@ public final class Session {
     private var limit = 0
     private let directory: URL
     private let store: Store
+    private let now: () -> Date
     private var stream: Task<Void, Never>?
     private static let logger = Logger(subsystem: "sysntfy", category: "session")
 
     /// Load the settings and the history, and connect to the server.
     ///
-    /// - Parameter directory: Where the files are. It is created if needed, and other users of
-    ///   this computer cannot read it
-    public init(directory: URL) throws {
+    /// - Parameters:
+    ///   - directory: Where the files are. It is created if needed, and other users of this
+    ///     computer cannot read it
+    ///   - now: The clock, which tests replace
+    public init(directory: URL, now: @escaping () -> Date = { .now }) throws {
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         let database = directory.appending(path: "history.db").path(percentEncoded: false)
         self.directory = directory
+        self.now = now
         configuration = try Configuration.load(from: directory)
         store = try Store(path: database)
         images = try ImageLoader(database: database)
@@ -111,11 +118,16 @@ public final class Session {
     }
 
     /// Drop expired messages, then bring the unread count and the loaded messages up to date.
+    ///
+    /// The connection reports something every minute or two, even if it is only a failure. So
+    /// hidden messages show up soon after the quiet hours, without a timer.
     private func refresh() {
-        let cutoff = Int(Date.now.timeIntervalSince1970) - Self.historyDays * 86_400
+        let now = now()
+        let cutoff = Int(now.timeIntervalSince1970) - Self.historyDays * 86_400
         attempt { try store.prune(before: cutoff) }
-        unread = attempt { try store.unread() } ?? unread
-        messages = attempt { try store.recent(limit: limit) } ?? messages
+        quietPeriods = configuration.quietPeriods(at: now)
+        unread = attempt { try store.unread(during: quietPeriods) } ?? unread
+        messages = attempt { try store.recent(limit: limit, during: quietPeriods) } ?? messages
     }
 
     /// Process something that the connection reported.
@@ -147,6 +159,7 @@ public final class Session {
         if !isSameStream {
             connect()
         }
+        refresh()
     }
 
     /// Whether ``loadOlder()`` may find more messages.
@@ -180,9 +193,9 @@ public final class Session {
         refresh()
     }
 
-    /// Mark every message as read.
+    /// Mark every message as read, except hidden ones, which the user has not seen yet.
     public func markAllRead() {
-        attempt { try store.markAllRead() }
+        attempt { try store.markAllRead(during: quietPeriods) }
         refresh()
     }
 

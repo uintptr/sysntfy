@@ -10,6 +10,13 @@ func sample(_ id: String, time: Int = Int(Date.now.timeIntervalSince1970), prior
     Message(id: id, time: time, topic: "cron", text: "body", priority: priority)
 }
 
+/// Quiet hours from 18:00 to 9:00, and all day on some days.
+func quietHours(from start: Int = 18 * 60, to end: Int = 9 * 60, days: Set<Int> = [1, 7])
+    -> QuietHours
+{
+    QuietHours(isEnabled: true, start: start, end: end, days: days)
+}
+
 func configuration(server: String, topics: String = "cron", token: String = "") throws
     -> Configuration
 {
