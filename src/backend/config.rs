@@ -1,14 +1,18 @@
 //! User configuration: loading, validating, and saving `config.toml`.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Write},
     path::Path,
 };
 
+use jiff::ZonedDateTime;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize, Serializer};
 use thiserror::Error;
+
+use super::quiet_hours::{QuietHours, QuietPeriods};
 
 /// Longest topic name an ntfy server accepts.
 const MAX_TOPIC_LENGTH: usize = 64;
@@ -61,6 +65,8 @@ pub struct TopicLine {
     pub name: String,
     /// Whether to show messages from this topic, rather than ignore them.
     pub enabled: bool,
+    /// When to hide new messages from this topic until later.
+    pub quiet_hours: QuietHours,
 }
 
 /// Connection settings for one ntfy server.
@@ -77,6 +83,9 @@ pub struct Config {
     /// Access token for protected topics.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<Token>,
+    /// Quiet hours by topic, for the topics where they are not the default ones.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub quiet_hours: BTreeMap<String, QuietHours>,
 }
 
 impl Default for Config {
@@ -86,6 +95,7 @@ impl Default for Config {
             topics: Vec::new(),
             ignored: Vec::new(),
             token: None,
+            quiet_hours: BTreeMap::new(),
         }
     }
 }
@@ -137,6 +147,7 @@ impl Config {
 
         let mut unique_topics: Vec<String> = Vec::with_capacity(topics.len());
         let mut ignored = Vec::new();
+        let mut quiet_hours = BTreeMap::new();
         for line in topics {
             for topic in line
                 .name
@@ -153,6 +164,9 @@ impl Config {
                 if !line.enabled {
                     ignored.push(topic.to_owned());
                 }
+                if line.quiet_hours != QuietHours::default() {
+                    quiet_hours.insert(topic.to_owned(), line.quiet_hours.clone());
+                }
             }
         }
 
@@ -162,6 +176,7 @@ impl Config {
             topics: unique_topics,
             ignored,
             token: (!token.is_empty()).then(|| Token(SecretString::from(token))),
+            quiet_hours,
         })
     }
 
@@ -181,6 +196,14 @@ impl Config {
         self.ignored.iter().any(|ignored| ignored == topic)
     }
 
+    /// The quiet hours in progress at a time, by topic.
+    pub fn quiet_periods(&self, now: &ZonedDateTime) -> QuietPeriods {
+        self.quiet_hours
+            .iter()
+            .filter_map(|(topic, hours)| Some((topic.clone(), hours.period(now)?)))
+            .collect()
+    }
+
     /// The topics as lines to edit in the settings.
     pub fn topic_lines(&self) -> Vec<TopicLine> {
         self.topics
@@ -188,6 +211,7 @@ impl Config {
             .map(|topic| TopicLine {
                 name: topic.clone(),
                 enabled: !self.ignores(topic),
+                quiet_hours: self.quiet_hours.get(topic).cloned().unwrap_or_default(),
             })
             .collect()
     }
@@ -242,12 +266,14 @@ impl Config {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::backend::quiet_hours::tests::nights;
 
     /// Build an enabled topic line for tests.
     pub fn line(name: &str) -> TopicLine {
         TopicLine {
             name: name.to_owned(),
             enabled: true,
+            quiet_hours: QuietHours::default(),
         }
     }
 
@@ -296,6 +322,7 @@ pub mod tests {
             line("a"),
             TopicLine {
                 enabled: false,
+                quiet_hours: nights(),
                 ..line("b")
             },
         ];
@@ -312,7 +339,7 @@ pub mod tests {
     }
 
     #[test]
-    fn files_from_before_ignored_topics_still_load() {
+    fn files_from_before_ignored_topics_and_quiet_hours_still_load() {
         let config: Config = toml::from_str("topics = [\"cron\"]").unwrap();
 
         assert_eq!(config.topic_lines(), [line("cron")]);

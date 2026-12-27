@@ -8,6 +8,7 @@ mod history;
 mod settings;
 mod textures;
 mod theme;
+mod tile;
 mod widgets;
 
 use anyhow::{Result, anyhow};

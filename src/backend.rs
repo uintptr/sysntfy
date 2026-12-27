@@ -9,6 +9,7 @@ mod clock;
 mod config;
 mod images;
 mod message;
+mod quiet_hours;
 mod session;
 mod store;
 mod stream;
@@ -18,8 +19,9 @@ pub use self::{
     config::{Config, TopicLine},
     images::ImageLoader,
     message::{Message, MessageButton},
+    quiet_hours::{QuietHours, QuietPeriods},
     session::{ConnectionStatus, HISTORY_DAYS, Paths, Session},
     store::StoredMessage,
 };
 #[cfg(test)]
-pub use self::{config::tests::line, message::tests::sample};
+pub use self::{config::tests::line, message::tests::sample, quiet_hours::tests::quiet_period};

@@ -4,6 +4,7 @@ use std::{fmt::Display, path::PathBuf, sync::Arc, sync::mpsc::Receiver};
 
 use anyhow::{Context, Result};
 use image::RgbaImage;
+use jiff::ZonedDateTime;
 
 use super::{
     actions::{ActionRunner, ActionStatus, RequestButton},
@@ -11,6 +12,7 @@ use super::{
     config::Config,
     images::ImageLoader,
     message::Message,
+    quiet_hours::QuietPeriods,
     store::{Store, StoredMessage, Unread},
     stream::{self, StreamEvent},
 };
@@ -57,7 +59,10 @@ pub struct Session {
     messages: Vec<StoredMessage>,
     /// How many messages to load: none while the history is not on screen.
     limit: u32,
+    quiet_periods: QuietPeriods,
     actions: ActionRunner,
+    /// The clock, which tests replace.
+    now: fn() -> ZonedDateTime,
 }
 
 /// Log a failure that the user can do nothing about.
@@ -100,7 +105,9 @@ impl Session {
             unread: Unread::default(),
             messages: Vec::new(),
             limit: 0,
+            quiet_periods: QuietPeriods::new(),
             actions: ActionRunner::new(),
+            now: ZonedDateTime::now,
         };
         session.subscribe()?;
         session.refresh();
@@ -128,13 +135,21 @@ impl Session {
     }
 
     /// Drop expired messages, then bring the unread count and the loaded messages up to date.
+    ///
+    /// The connection reports something every minute or two, even if it is only a failure. So
+    /// hidden messages show up soon after the quiet hours, without a timer.
     fn refresh(&mut self) {
-        let cutoff = clock::now().saturating_sub(HISTORY_DAYS * clock::DAY);
+        let now = (self.now)();
+        let cutoff = now
+            .timestamp()
+            .as_second()
+            .saturating_sub(HISTORY_DAYS * clock::DAY);
         logged(self.store.prune(cutoff));
-        if let Some(unread) = logged(self.store.unread()) {
+        self.quiet_periods = self.config.quiet_periods(&now);
+        if let Some(unread) = logged(self.store.unread(&self.quiet_periods)) {
             self.unread = unread;
         }
-        if let Some(messages) = logged(self.store.recent(self.limit)) {
+        if let Some(messages) = logged(self.store.recent(self.limit, &self.quiet_periods)) {
             self.messages = messages;
         }
     }
@@ -184,6 +199,7 @@ impl Session {
     pub fn save_config(&mut self, config: Config) -> Result<()> {
         config.save(&self.paths.config)?;
         self.config = config;
+        self.refresh();
         self.subscribe()
     }
 
@@ -200,6 +216,13 @@ impl Session {
     /// The loaded messages, newest first.
     pub fn messages(&self) -> &[StoredMessage] {
         &self.messages
+    }
+
+    /// The quiet hours in progress, by topic.
+    ///
+    /// The messages that they hide are not in [`Session::unread`] or [`Session::messages`].
+    pub fn quiet_periods(&self) -> &QuietPeriods {
+        &self.quiet_periods
     }
 
     /// Whether [`Session::load_older`] may find more messages.
@@ -235,9 +258,9 @@ impl Session {
         self.refresh();
     }
 
-    /// Mark every message as read.
+    /// Mark every message as read, except hidden ones, which the user has not seen yet.
     pub fn mark_all_read(&mut self) {
-        logged(self.store.mark_all_read());
+        logged(self.store.mark_all_read(&self.quiet_periods));
         self.refresh();
     }
 
@@ -316,11 +339,20 @@ impl Session {
 mod tests {
     use std::{env, fs, net::TcpListener, process, sync::mpsc};
 
+    use jiff::{civil, tz::TimeZone};
+
     use super::*;
     use crate::backend::{
-        config::tests::line,
+        config::{TopicLine, tests::line},
         message::{Action, HttpAction, tests::sample},
+        quiet_hours::{QuietHours, tests::nights},
     };
+
+    /// A time on a Thursday morning, when [`nights`] end at 9:00.
+    fn morning(hour: i8, minute: i8) -> ZonedDateTime {
+        let time = civil::date(2026, 12, 24).at(hour, minute, 0, 0);
+        time.to_zoned_datetime(TimeZone::UTC).unwrap()
+    }
 
     /// Open a session without topics, whose history is in memory. It never connects by itself.
     fn session() -> (Session, Receiver<()>) {
@@ -405,6 +437,40 @@ mod tests {
     }
 
     #[test]
+    fn hidden_messages_show_up_after_the_quiet_hours() {
+        let (mut session, _wakes) = session();
+        let work = TopicLine {
+            quiet_hours: nights(),
+            ..line("work")
+        };
+        session.config = Config::from_input(dead_server(), &[work], String::new()).unwrap();
+        session.now = || morning(8, 59);
+        session.load_history();
+        let time = morning(8, 59).timestamp().as_second();
+        let work = Message {
+            topic: "work".to_owned(),
+            ..sample("work", time, 3)
+        };
+
+        let events = [work, sample("cron", time, 3)];
+        receive(
+            &mut session,
+            events.map(|message| StreamEvent::Message(Box::new(message))),
+        );
+        session.mark_all_read();
+        let period = session.quiet_periods().get("work").unwrap();
+        assert_eq!(period.end, Some(morning(9, 0)));
+        assert_eq!(ids(&session), ["cron"]);
+        assert_eq!(session.unread().count, 0);
+
+        session.now = || morning(9, 0);
+        receive(&mut session, [StreamEvent::Online]);
+        assert!(session.quiet_periods().is_empty());
+        assert_eq!(ids(&session), ["cron", "work"]);
+        assert_eq!(session.unread().count, 1);
+    }
+
+    #[test]
     fn older_messages_are_loaded_page_by_page() {
         let (mut session, _wakes) = session();
         for index in 0..=PAGE_LENGTH {
@@ -478,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn saving_a_configuration_reconnects() {
+    fn saving_a_configuration_reconnects_and_applies_quiet_hours() {
         let (mut session, wakes) = session();
         let directory = env::temp_dir().join(format!("sysntfy-session-{}", process::id()));
         session.paths.config = directory.join("config.toml");
@@ -490,8 +556,22 @@ mod tests {
         session.poll();
         assert!(matches!(session.status(), ConnectionStatus::Offline(_)));
 
+        session.load_history();
+        receive(&mut session, [message("a")]);
+        let quiet = TopicLine {
+            quiet_hours: QuietHours {
+                days: [true; 7],
+                ..nights()
+            },
+            ..line("cron")
+        };
+        let config = Config::from_input(dead_server(), &[quiet], String::new()).unwrap();
+        session.save_config(config).unwrap();
+        assert_eq!(ids(&session), Vec::<&str>::new());
+
         session.save_config(Config::default()).unwrap();
         assert_eq!(session.status(), &ConnectionStatus::NoTopics);
+        assert_eq!(ids(&session), ["a"]);
         assert_eq!(session.config().topics, Vec::<String>::new());
         fs::remove_dir_all(directory).unwrap();
     }

@@ -1,11 +1,14 @@
 //! Local message history and image cache, kept in SQLite.
 
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
-use super::message::{Message, URGENT_PRIORITY};
+use super::{
+    message::{Message, URGENT_PRIORITY},
+    quiet_hours::QuietPeriods,
+};
 
 /// How long another thread's write may delay ours before it is an error.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -26,6 +29,16 @@ const SCHEMA: &str = "
         saved INTEGER NOT NULL,
         data  BLOB    NOT NULL
     );
+";
+
+/// Condition for the messages that quiet hours do not hide.
+///
+/// `?1` is [`URGENT_PRIORITY`], and `?2` comes from [`quiet_starts`]. `CASE` makes sure that SQLite
+/// does not look for the topic in the empty body of a deleted message, which would be an error.
+const IS_VISIBLE: &str = "
+    CASE WHEN priority < ?1 AND body != '' THEN NOT EXISTS (
+        SELECT 1 FROM json_each(?2) WHERE key = json_extract(body, '$.topic') AND value <= time
+    ) ELSE 1 END
 ";
 
 /// Reasons a history operation can fail.
@@ -55,6 +68,15 @@ pub struct Unread {
     pub count: u32,
     /// Whether at least one of them is urgent.
     pub urgent: bool,
+}
+
+/// When the quiet hours of each topic started, as a JSON object of Unix times.
+fn quiet_starts(quiet: &QuietPeriods) -> Result<String, StoreError> {
+    let starts: BTreeMap<_, _> = quiet
+        .iter()
+        .map(|(topic, period)| (topic, period.start.as_second()))
+        .collect();
+    Ok(serde_json::to_string(&starts)?)
 }
 
 /// Connection to the history database.
@@ -134,14 +156,16 @@ impl Store {
         Ok(())
     }
 
-    /// Mark every message as read.
+    /// Mark every message as read, except the ones that quiet hours hide.
     ///
     /// # Errors
     ///
-    /// Returns `StoreError::Database` if the update fails.
-    pub fn mark_all_read(&self) -> Result<(), StoreError> {
-        self.connection
-            .execute("UPDATE messages SET read = 1 WHERE read = 0", [])?;
+    /// Returns `StoreError` if the update fails.
+    pub fn mark_all_read(&self, quiet: &QuietPeriods) -> Result<(), StoreError> {
+        self.connection.execute(
+            &format!("UPDATE messages SET read = 1 WHERE read = 0 AND {IS_VISIBLE}"),
+            params![URGENT_PRIORITY, quiet_starts(quiet)?],
+        )?;
         Ok(())
     }
 
@@ -164,15 +188,18 @@ impl Store {
         Ok(())
     }
 
-    /// Count the unread messages.
+    /// Count the unread messages, except the ones that quiet hours hide.
     ///
     /// # Errors
     ///
-    /// Returns `StoreError::Database` if the query fails.
-    pub fn unread(&self) -> Result<Unread, StoreError> {
+    /// Returns `StoreError` if the query fails.
+    pub fn unread(&self, quiet: &QuietPeriods) -> Result<Unread, StoreError> {
         Ok(self.connection.query_row(
-            "SELECT COUNT(*), COALESCE(MAX(priority) >= ?, 0) FROM messages WHERE read = 0",
-            [URGENT_PRIORITY],
+            &format!(
+                "SELECT COUNT(*), COALESCE(MAX(priority) >= ?1, 0) FROM messages
+                 WHERE read = 0 AND {IS_VISIBLE}"
+            ),
+            params![URGENT_PRIORITY, quiet_starts(quiet)?],
             |row| {
                 Ok(Unread {
                     count: row.get(0)?,
@@ -182,23 +209,29 @@ impl Store {
         )?)
     }
 
-    /// Load the newest messages, newest first.
+    /// Load the newest messages, newest first, except the ones that quiet hours hide.
     ///
     /// # Arguments
     ///
     /// * `limit` - Maximum number of messages to return
+    /// * `quiet` - Quiet hours in progress
     ///
     /// # Errors
     ///
     /// Returns `StoreError` if the query fails or a stored message is corrupt.
-    pub fn recent(&self, limit: u32) -> Result<Vec<StoredMessage>, StoreError> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT body, read FROM messages WHERE body != ''
-             ORDER BY time DESC, sequence DESC LIMIT ?",
+    pub fn recent(
+        &self,
+        limit: u32,
+        quiet: &QuietPeriods,
+    ) -> Result<Vec<StoredMessage>, StoreError> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT body, read FROM messages WHERE body != '' AND {IS_VISIBLE}
+             ORDER BY time DESC, sequence DESC LIMIT ?3"
+        ))?;
+        let rows = statement.query_map(
+            params![URGENT_PRIORITY, quiet_starts(quiet)?, limit],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
         )?;
-        let rows = statement.query_map([limit], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-        })?;
         rows.map(|row| {
             let (body, read) = row?;
             Ok(StoredMessage {
@@ -286,8 +319,13 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
+
     use super::*;
-    use crate::backend::message::tests::sample;
+    use crate::backend::{message::tests::sample, quiet_hours::QuietPeriod};
+
+    /// No quiet hours.
+    const LOUD: QuietPeriods = QuietPeriods::new();
 
     fn store_with(messages: &[Message]) -> Store {
         let store = Store::initialize(Connection::open_in_memory().unwrap()).unwrap();
@@ -297,11 +335,16 @@ mod tests {
         store
     }
 
+    fn ids(store: &Store, quiet: &QuietPeriods) -> Vec<String> {
+        let recent = store.recent(10, quiet).unwrap().into_iter();
+        recent.map(|stored| stored.message.id).collect()
+    }
+
     #[test]
     fn counts_unread_and_reports_urgency() {
         let store = store_with(&[sample("a", 1, 3), sample("b", 2, 5)]);
         assert_eq!(
-            store.unread().unwrap(),
+            store.unread(&LOUD).unwrap(),
             Unread {
                 count: 2,
                 urgent: true
@@ -310,15 +353,57 @@ mod tests {
 
         store.mark_read("b").unwrap();
         assert_eq!(
-            store.unread().unwrap(),
+            store.unread(&LOUD).unwrap(),
             Unread {
                 count: 1,
                 urgent: false
             }
         );
 
-        store.mark_all_read().unwrap();
-        assert_eq!(store.unread().unwrap(), Unread::default());
+        store.mark_all_read(&LOUD).unwrap();
+        assert_eq!(store.unread(&LOUD).unwrap(), Unread::default());
+    }
+
+    #[test]
+    fn quiet_hours_hide_new_messages_of_their_topic() {
+        let work = |id, time, priority| Message {
+            topic: "work".to_owned(),
+            ..sample(id, time, priority)
+        };
+        // The quiet hours of the other topic, "cron", started later.
+        let quiet = [("work", 10), ("cron", 14)].map(|(topic, start)| {
+            let start = Timestamp::from_second(start).unwrap();
+            (topic.to_owned(), QuietPeriod { start, end: None })
+        });
+        let quiet = QuietPeriods::from(quiet);
+        let store = store_with(&[
+            work("before", 9, 3),
+            work("hidden", 10, 3),
+            work("urgent", 11, 4),
+            work("deleted", 12, 3),
+            sample("other", 13, 3),
+            sample("other-hidden", 14, 3),
+        ]);
+        store.delete("deleted").unwrap();
+
+        assert_eq!(ids(&store, &quiet), ["other", "urgent", "before"]);
+        let unread = Unread {
+            count: 3,
+            urgent: true,
+        };
+        assert_eq!(store.unread(&quiet).unwrap(), unread);
+
+        store.mark_all_read(&quiet).unwrap();
+        assert_eq!(store.unread(&quiet).unwrap(), Unread::default());
+        let unread = Unread {
+            count: 2,
+            urgent: false,
+        };
+        assert_eq!(store.unread(&LOUD).unwrap(), unread);
+        assert_eq!(
+            ids(&store, &LOUD),
+            ["other-hidden", "other", "urgent", "hidden", "before"]
+        );
     }
 
     #[test]
@@ -328,8 +413,8 @@ mod tests {
 
         store.insert(&sample("a", 1, 3)).unwrap();
 
-        assert_eq!(store.unread().unwrap().count, 0);
-        assert_eq!(store.recent(10).unwrap().len(), 1);
+        assert_eq!(store.unread(&LOUD).unwrap().count, 0);
+        assert_eq!(store.recent(10, &LOUD).unwrap().len(), 1);
     }
 
     #[test]
@@ -339,11 +424,9 @@ mod tests {
         store.delete("b").unwrap();
         store.insert(&sample("b", 2, 5)).unwrap();
 
-        let recent = store.recent(10).unwrap();
-        let ids: Vec<_> = recent.iter().map(|m| m.message.id.as_str()).collect();
-        assert_eq!(ids, ["a"]);
+        assert_eq!(ids(&store, &LOUD), ["a"]);
         assert_eq!(
-            store.unread().unwrap(),
+            store.unread(&LOUD).unwrap(),
             Unread {
                 count: 1,
                 urgent: false
@@ -360,8 +443,8 @@ mod tests {
         store.insert(&sample("b", 2, 5)).unwrap();
         store.discard(&sample("a", 1, 3)).unwrap();
 
-        assert_eq!(store.recent(10).unwrap().len(), 1);
-        assert_eq!(store.unread().unwrap().count, 1);
+        assert_eq!(store.recent(10, &LOUD).unwrap().len(), 1);
+        assert_eq!(store.unread(&LOUD).unwrap().count, 1);
         assert_eq!(store.latest_id().unwrap().as_deref(), Some("b"));
     }
 
@@ -369,7 +452,7 @@ mod tests {
     fn recent_is_newest_first_and_limited() {
         let store = store_with(&[sample("b", 2, 3), sample("a", 1, 3), sample("c", 2, 3)]);
 
-        let recent = store.recent(2).unwrap();
+        let recent = store.recent(2, &LOUD).unwrap();
 
         let ids: Vec<_> = recent.iter().map(|m| m.message.id.as_str()).collect();
         assert_eq!(ids, ["c", "b"]);
@@ -390,7 +473,7 @@ mod tests {
 
         store.prune(20).unwrap();
 
-        assert_eq!(store.recent(10).unwrap().len(), 1);
+        assert_eq!(store.recent(10, &LOUD).unwrap().len(), 1);
         assert_eq!(store.image("https://old").unwrap(), None);
         assert_eq!(store.image("https://new").unwrap().unwrap(), b"2");
     }

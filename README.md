@@ -37,9 +37,8 @@ To update, run `git pull` and then the same command again.
 Turn a topic off in the settings to ignore its new messages for a while. The version that is running
 is at the bottom of the settings.
 
-On macOS, a topic can also have quiet hours: click the moon next to it, and choose the hours and
-days. Its new messages then stay hidden until the quiet hours end, unless their priority is high or
-urgent.
+A topic can also have quiet hours: click the moon next to it, and choose the hours and days. Its new
+messages then stay hidden until the quiet hours end, unless their priority is high or urgent.
 
 The trash can deletes a notification from this computer, and asks the server to delete it from your
 other devices.

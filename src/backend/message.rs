@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use super::clock;
@@ -11,6 +12,9 @@ const DEFAULT_PRIORITY: u8 = 3;
 
 /// Lowest priority that is highlighted as urgent.
 pub const URGENT_PRIORITY: u8 = 4;
+
+/// Characters of the longest emoji, a couple with two skin tones.
+const MAX_EMOJI_LENGTH: usize = 10;
 
 /// One line of the JSON stream. Serde picks the variant from the `event` field.
 #[derive(Debug, PartialEq, Deserialize)]
@@ -134,6 +138,15 @@ pub enum MessageButton<'a> {
     },
 }
 
+/// How to present a message: a picture, and the text next to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    /// The emoji to show as a picture.
+    pub emoji: Option<String>,
+    /// The title without that emoji, or the name of the topic if there is no title.
+    pub title: String,
+}
+
 /// A file attached to a message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
@@ -152,6 +165,23 @@ fn default_priority() -> u8 {
 
 fn default_method() -> String {
     "POST".to_owned()
+}
+
+/// Remove U+FE0F, which only selects the colored variant of an emoji. Some fonts draw it as a box.
+fn without_variant(text: &str) -> String {
+    text.replace('\u{fe0f}', "")
+}
+
+/// Separate an emoji at the start of a text from the rest, if there is one.
+///
+/// Digits and signs such as "\u{a9}" also have a variant that is an emoji, but are normal text
+/// unless U+FE0F follows them. `emojis` finds that variant for them too, so compare the result.
+fn split_emoji(text: &str) -> Option<(&str, &str)> {
+    text.char_indices()
+        .take(MAX_EMOJI_LENGTH)
+        .filter_map(|(start, last)| text.split_at_checked(start.checked_add(last.len_utf8())?))
+        .filter(|(start, _)| emojis::get(start).is_some_and(|emoji| emoji.as_str() == *start))
+        .last()
 }
 
 /// Whether a URL received in a message is safe to open.
@@ -186,12 +216,44 @@ impl Message {
         let mut labels = Vec::new();
         for tag in &self.tags {
             match emojis::get_by_shortcode(tag) {
-                // U+FE0F only selects the colored variant, and some fonts draw it as a box.
-                Some(found) => emoji.extend(found.as_str().chars().filter(|c| *c != '\u{fe0f}')),
+                Some(found) => emoji.push_str(&without_variant(found.as_str())),
                 None => labels.push(tag.as_str()),
             }
         }
         (emoji, labels)
+    }
+
+    /// The emoji to show as a picture, and the title without it.
+    ///
+    /// The emoji is the first one of the tags, or one at the start of the title. Any others stay
+    /// in the title.
+    pub fn heading(&self) -> Heading {
+        let tags = self.tags.iter();
+        let emoji: String = tags
+            .filter_map(|tag| emojis::get_by_shortcode(tag))
+            .map(emojis::Emoji::as_str)
+            .collect();
+        let text = format!("{emoji} {}", self.title.as_deref().unwrap_or_default());
+        let text = text.trim();
+        let (emoji, title) =
+            split_emoji(text).map_or((None, text), |(emoji, title)| (Some(emoji), title.trim()));
+        Heading {
+            emoji: emoji.map(without_variant),
+            title: without_variant(if title.is_empty() { &self.topic } else { title }),
+        }
+    }
+
+    /// When the message was published, such as "Friday, December 25, 2026 at 18:00".
+    pub fn published(&self) -> String {
+        // The server could send a time that is out of range, and then there is nothing to show.
+        Timestamp::from_second(self.time).map_or_else(
+            |_| String::new(),
+            |time| {
+                time.to_zoned_datetime(TimeZone::system())
+                    .strftime("%A, %B %-d, %Y at %H:%M")
+                    .to_string()
+            },
+        )
     }
 
     /// How long ago the message was published, such as "5m" or "3h".
@@ -320,6 +382,57 @@ pub mod tests {
             let line = format!(r#"{{"id":"a","time":5,"event":"{name}","topic":"t"}}"#);
             assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn heading_shows_the_first_emoji_as_picture() {
+        let check = |title: Option<&str>, tags: &[&str], emoji: Option<&str>, expected: &str| {
+            let message = Message {
+                title: title.map(str::to_owned),
+                tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+                ..sample("a", 1, 3)
+            };
+            let heading = Heading {
+                emoji: emoji.map(str::to_owned),
+                title: expected.to_owned(),
+            };
+            assert_eq!(message.heading(), heading, "{title:?}");
+        };
+        let robot = Some("\u{1f916}");
+        let party = Some("\u{1f389}");
+
+        check(Some("\u{1f916} Backup"), &[], robot, "Backup");
+        check(Some("\u{1f916}Backup"), &[], robot, "Backup");
+        check(Some("Backup"), &["tada", "nas"], party, "Backup");
+        check(Some("Backup \u{1f389}"), &[], None, "Backup \u{1f389}");
+        let warning = Some("\u{26a0}");
+        check(
+            Some("Both"),
+            &["warning", "tada"],
+            warning,
+            "\u{1f389} Both",
+        );
+        check(
+            Some("3 files, \u{a9} 2026"),
+            &[],
+            None,
+            "3 files, \u{a9} 2026",
+        );
+        check(Some("\u{a9} 2026"), &[], None, "\u{a9} 2026");
+        check(robot, &[], robot, "cron");
+        check(None, &["tada"], party, "cron");
+        check(None, &[], None, "cron");
+        // Several characters that form one emoji: a flag, and a woman with a laptop.
+        let flag = "\u{1f1e8}\u{1f1e6}";
+        check(Some(&format!("{flag} Mail")), &[], Some(flag), "Mail");
+        let coder = "\u{1f469}\u{1f3fd}\u{200d}\u{1f4bb}";
+        check(Some(&format!("{coder} Build")), &[], Some(coder), "Build");
+    }
+
+    #[test]
+    fn unusable_times_are_not_shown() {
+        assert!(sample("a", 5, 3).published().contains(" at "));
+        assert_eq!(sample("a", i64::MAX, 3).published(), "");
     }
 
     #[test]
