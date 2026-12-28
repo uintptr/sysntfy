@@ -19,22 +19,38 @@ public struct QuietHours: Equatable, Sendable, Codable {
                 ? start <= minutes && minutes < end : start <= minutes || minutes < end)
     }
 
+    /// All times from a week ago until a week from now when it may become quiet, or stop being
+    /// quiet, in order.
+    ///
+    /// When the clocks change, a time of day can be skipped or come twice. The change itself can
+    /// then start or end a period, so it is one of these times.
+    private func changes(around now: Date, _ calendar: Calendar) -> [Date] {
+        var changes = (-7...8).flatMap { offset -> [Date] in
+            guard let day = calendar.date(byAdding: .day, value: offset, to: now) else { return [] }
+            // Usually twice the same time, which does no harm.
+            return [Calendar.RepeatedTimePolicy.first, .last].flatMap { policy in
+                [0, start, end].compactMap {
+                    calendar.date(minutesAfterMidnight: $0, on: day, ifRepeated: policy)
+                }
+            }
+        }
+        let weekAgo = now.addingTimeInterval(-7 * 86_400)
+        if let change = calendar.timeZone.nextDaylightSavingTimeTransition(after: weekAgo) {
+            changes.append(change)
+        }
+        return changes.sorted()
+    }
+
     /// The quiet period that is in progress at a time, or `nil` if there is none.
     ///
     /// A quiet night before a quiet day is one period: with the default settings, the weekend lasts
     /// from Friday evening until Monday morning.
     func period(at now: Date, in calendar: Calendar = .current) -> QuietPeriod? {
         guard isEnabled, isQuiet(at: now, calendar) else { return nil }
-        // All times when it may become quiet, or stop being quiet. Every week is the same, so a
-        // period that is not over after a week never ends.
-        let changes = (-7...8).flatMap { offset in
-            let day = calendar.date(byAdding: .day, value: offset, to: now)
-            return [0, start, end].compactMap { minutes in
-                day.flatMap { calendar.date(minutesAfterMidnight: minutes, on: $0) }
-            }
-        }.sorted()
+        let changes = changes(around: now, calendar)
         let loud = changes.filter { !isQuiet(at: $0, calendar) }
         let lastLoud = loud.last { $0 <= now }
+        // Every week is the same, so a period that is not over after a week never ends.
         return QuietPeriod(
             start: lastLoud.flatMap { last in changes.first { $0 > last } } ?? .distantPast,
             end: loud.first { $0 > now })
@@ -56,7 +72,14 @@ extension Calendar {
     }
 
     /// A time of day, in minutes, on the same day as a date.
-    public func date(minutesAfterMidnight minutes: Int, on day: Date) -> Date? {
-        date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: day)
+    ///
+    /// When the clocks go back, the same time comes twice, and `policy` says which one to return.
+    public func date(
+        minutesAfterMidnight minutes: Int, on day: Date,
+        ifRepeated policy: RepeatedTimePolicy = .first
+    ) -> Date? {
+        date(
+            bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: day,
+            repeatedTimePolicy: policy)
     }
 }

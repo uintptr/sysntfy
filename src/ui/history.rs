@@ -118,6 +118,8 @@ fn show_header(ui: &mut Ui, session: &Session) -> Option<HistoryRequest> {
 }
 
 /// Draw the icon of the message or of its topic, with a badge while it is unread.
+///
+/// There is no emoji if the message has an icon, so nothing is lost when the icon replaces the tile.
 fn show_picture(ui: &mut Ui, stored: &StoredMessage, emoji: Option<&str>, textures: &mut Textures) {
     let message = &stored.message;
     let picture = match message.icon_url().and_then(|url| textures.get(url)) {

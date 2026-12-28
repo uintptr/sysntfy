@@ -124,11 +124,12 @@ extension Message {
     /// The emoji to show as a picture, and the title without it.
     ///
     /// The emoji is the first one of the tags, or one at the start of the title. Any others stay
-    /// in the title. A message without a title gets the name of its topic.
+    /// in the title, and so does the first one if the message has an icon, which is the picture. If
+    /// nothing is left of the title, it is the name of the topic.
     public var heading: (emoji: String?, title: String) {
         var text = [emoji, title ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
         var picture: String?
-        if let first = text.first, first.isEmoji {
+        if iconURL == nil, let first = text.first, first.isEmoji {
             picture = String(text.removeFirst())
         }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)

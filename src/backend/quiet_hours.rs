@@ -58,6 +58,35 @@ impl QuietHours {
             }
     }
 
+    /// All times from a week ago until a week from now when it may become quiet, or stop being
+    /// quiet, in order.
+    ///
+    /// When the clocks change, a time of day can be skipped or come twice. The change itself can
+    /// then start or end a period, so it is one of these times.
+    fn changes(&self, now: &ZonedDateTime) -> Vec<ZonedDateTime> {
+        let zone = now.time_zone();
+        let clock_change = zone
+            .following(now.saturating_sub(7.days()).timestamp())
+            .next()
+            .map(|change| change.timestamp().to_zoned_datetime(zone.clone()));
+        let mut changes: Vec<_> = (-7..=8)
+            .flat_map(|offset| {
+                let date = now.date().saturating_add(offset.days());
+                [Time::midnight(), self.start, self.end].map(|time| date.to_datetime(time))
+            })
+            .flat_map(|change| {
+                // Usually twice the same time, which does no harm.
+                let change = zone.to_ambiguous_zoned_datetime(change);
+                [change.clone().earlier(), change.later()]
+            })
+            // A `Result` is like a list with one value, or none after an error.
+            .flatten()
+            .chain(clock_change)
+            .collect();
+        changes.sort_unstable();
+        changes
+    }
+
     /// The quiet period that is in progress at a time, or `None` if there is none.
     ///
     /// A quiet night before a quiet day is one period: with the default hours, the weekend lasts
@@ -70,18 +99,10 @@ impl QuietHours {
         if !self.enabled || !self.is_quiet(now.datetime()) {
             return None;
         }
-        // All times when it may become quiet, or stop being quiet. Every week is the same, so a
-        // period that is not over after a week never ends.
-        let mut changes: Vec<_> = (-7..=8)
-            .flat_map(|offset| {
-                let date = now.date().saturating_add(offset.days());
-                [Time::midnight(), self.start, self.end].map(|time| date.to_datetime(time))
-            })
-            .filter_map(|change| change.to_zoned_datetime(now.time_zone().clone()).ok())
-            .collect();
-        changes.sort_unstable();
+        let changes = self.changes(now);
         let is_quiet = |change: &&ZonedDateTime| self.is_quiet(change.datetime());
 
+        // Every week is the same, so a period that is not over after a week never ends.
         let end = changes
             .iter()
             .find(|change| *change > now && !is_quiet(change));
@@ -122,13 +143,21 @@ pub mod tests {
         }
     }
 
+    /// The clocks go back on November 1, 2026, and forward on March 14, 2027.
+    fn toronto() -> TimeZone {
+        TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap()
+    }
+
     /// A time in Toronto such as "2026-12-25 18:00", which is a Friday.
-    ///
-    /// The clocks go forward on March 14, 2027.
     fn date(text: &str) -> ZonedDateTime {
-        let toronto = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
         let date: DateTime = text.parse().unwrap();
-        date.to_zoned_datetime(toronto).unwrap()
+        date.to_zoned_datetime(toronto()).unwrap()
+    }
+
+    /// A time in Toronto that says which one it is if it comes twice: "2026-11-01 01:10-05".
+    fn exact_date(text: &str) -> ZonedDateTime {
+        let timestamp: Timestamp = text.parse().unwrap();
+        timestamp.to_zoned_datetime(toronto())
     }
 
     fn period(start: &str, end: &str) -> QuietPeriod {
@@ -161,6 +190,68 @@ pub mod tests {
             let found = nights_and_weekends().period(&date(now));
 
             assert_eq!(found, Some(period(start, end)), "{now}");
+        }
+    }
+
+    #[test]
+    fn period_can_start_or_end_when_the_clocks_change() {
+        let (night, late, early) = ((18, 0), (2, 30), (1, 30));
+        for (from, to, now, start, end) in [
+            // From 2:00 to 3:00, so 2:30 is skipped.
+            (
+                late,
+                (6, 0),
+                "2027-03-14 03:10-04",
+                "2027-03-14 03:00-04",
+                "2027-03-14 06:00-04",
+            ),
+            (
+                night,
+                late,
+                "2027-03-14 01:59-05",
+                "2027-03-13 18:00-05",
+                "2027-03-14 03:00-04",
+            ),
+            // From 2:00 back to 1:00, so 1:30 comes twice.
+            (
+                night,
+                early,
+                "2026-11-01 01:10-04",
+                "2026-10-31 18:00-04",
+                "2026-11-01 01:30-04",
+            ),
+            (
+                night,
+                early,
+                "2026-11-01 01:10-05",
+                "2026-11-01 01:00-05",
+                "2026-11-01 01:30-05",
+            ),
+            (
+                early,
+                (6, 0),
+                "2026-11-01 01:40-04",
+                "2026-11-01 01:30-04",
+                "2026-11-01 01:00-05",
+            ),
+            (
+                early,
+                (6, 0),
+                "2026-11-01 01:40-05",
+                "2026-11-01 01:30-05",
+                "2026-11-01 06:00-05",
+            ),
+        ] {
+            let hours = QuietHours {
+                start: Time::constant(from.0, from.1, 0, 0),
+                end: Time::constant(to.0, to.1, 0, 0),
+                ..nights()
+            };
+
+            let found = hours.period(&exact_date(now)).unwrap();
+
+            assert_eq!(found.start, exact_date(start).timestamp(), "{now}");
+            assert_eq!(found.end, Some(exact_date(end)), "{now}");
         }
     }
 

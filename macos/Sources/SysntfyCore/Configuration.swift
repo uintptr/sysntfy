@@ -140,21 +140,48 @@ extension Configuration {
 
     /// Read the `config.toml` of the Rust app. This only understands what that app writes.
     init(rustFile text: String) throws {
-        func strings(_ key: String) -> [String] {
-            // A key, then either one string or a list of strings, which can span several lines.
-            let entry = #/^(?<key>\w+) *= *(?<value>"[^"]*"|\[[^\]]*\])/#.anchorsMatchLineEndings()
-            let value = text.matches(of: entry).first { $0.output.key == key }?.output.value ?? ""
-            return value.matches(of: /"([^"]*)"/).map { String($0.output.1) }
-        }
-        if let server = strings("server").first {
+        // The settings of the app, then a table such as "[quiet_hours.cron]" for each topic whose
+        // quiet hours are not the default ones.
+        let sections = text.split(separator: "[quiet_hours.", omittingEmptySubsequences: false)
+        let settings = sections[0]
+        if let server = Self.values("server", in: settings).first {
             try setServer(server)
         }
-        setToken(strings("token").first ?? "")
-        try addTopics(strings("topics").joined(separator: " "))
-        let ignored = strings("ignored")
-        for index in topics.indices where ignored.contains(topics[index].name) {
-            topics[index].isEnabled = false
+        setToken(Self.values("token", in: settings).first ?? "")
+        try addTopics(Self.values("topics", in: settings).joined(separator: " "))
+        let ignored = Self.values("ignored", in: settings)
+        for index in topics.indices {
+            let name = topics[index].name
+            topics[index].isEnabled = !ignored.contains(name)
+            if let table = sections.dropFirst().first(where: { $0.hasPrefix(name + "]") }) {
+                topics[index].quietHours = Self.quietHours(rustTable: table)
+            }
         }
+    }
+
+    /// The value of a key in a TOML file, or each value if it is a list.
+    private static func values(_ key: String, in section: Substring) -> [String] {
+        // A key, then a string, a word such as `true`, or a list, which can span several lines.
+        let entry = #/^(?<key>\w+) *= *(?<value>"[^"]*"|\w+|\[[^\]]*\])/#.anchorsMatchLineEndings()
+        let value = section.matches(of: entry).first { $0.output.key == key }?.output.value ?? ""
+        return value.matches(of: /"([^"]*)"|\w+/).map { String($0.output.1 ?? $0.output.0) }
+    }
+
+    private static func quietHours(rustTable table: Substring) -> QuietHours {
+        /// Minutes after midnight, from a time such as "18:00:00".
+        func minutes(_ key: String) -> Int? {
+            let parts = values(key, in: table).first?.split(separator: ":").compactMap { Int($0) }
+            guard let parts, parts.count >= 2 else { return nil }
+            return parts[0] * 60 + parts[1]
+        }
+        var hours = QuietHours()
+        hours.isEnabled = values("enabled", in: table) == ["true"]
+        hours.start = minutes("start") ?? hours.start
+        hours.end = minutes("end") ?? hours.end
+        // One `true` or `false` for each day from Sunday, which is 1 here, to Saturday.
+        let days = values("days", in: table)
+        hours.days = Set((1...7).filter { days.count == 7 && days[$0 - 1] == "true" })
+        return hours
     }
 
     /// Save the configuration to a file that only the current user can read.

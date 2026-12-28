@@ -76,14 +76,46 @@ import Testing
                 ]
                 ignored = ["builds"]
                 token = "tk_secret"
+
+                [quiet_hours.builds]
+                enabled = true
+                start = "22:30:00"
+                end = "07:05:00"
+                days = [
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                ]
+
+                [quiet_hours.cron]
+                enabled = false
+                start = "18:00:00"
+                end = "09:00:00"
+                days = [
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                ]
                 """
             try Data(old.utf8).write(to: directory.appending(path: "config.toml"))
 
             let imported = try Configuration.load(from: directory)
 
             #expect(imported.server == "https://ntfy.example")
+            let nights = quietHours(from: 22 * 60 + 30, to: 7 * 60 + 5, days: [1, 6])
             #expect(
-                imported.topics == [Topic(name: "cron"), Topic(name: "builds", isEnabled: false)])
+                imported.topics == [
+                    Topic(name: "cron", quietHours: QuietHours(days: [])),
+                    Topic(name: "builds", isEnabled: false, quietHours: nights),
+                ])
             #expect(imported.tokenText == "tk_secret")
 
             try Configuration().save(to: directory)

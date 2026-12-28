@@ -2759,6 +2759,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "unicode-segmentation",
  "ureq",
  "winit",
  "x11rb 0.14.0",

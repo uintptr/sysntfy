@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::clock;
 
@@ -13,8 +14,8 @@ const DEFAULT_PRIORITY: u8 = 3;
 /// Lowest priority that is highlighted as urgent.
 pub const URGENT_PRIORITY: u8 = 4;
 
-/// Characters of the longest emoji, a couple with two skin tones.
-const MAX_EMOJI_LENGTH: usize = 10;
+/// Selects the colored variant of the character before it.
+const COLOR_VARIANT: char = '\u{fe0f}';
 
 /// One line of the JSON stream. Serde picks the variant from the `event` field.
 #[derive(Debug, PartialEq, Deserialize)]
@@ -141,9 +142,9 @@ pub enum MessageButton<'a> {
 /// How to present a message: a picture, and the text next to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heading {
-    /// The emoji to show as a picture.
+    /// The emoji to show as a picture, unless the message has an icon.
     pub emoji: Option<String>,
-    /// The title without that emoji, or the name of the topic if there is no title.
+    /// The title without that emoji, or the name of the topic if nothing is left.
     pub title: String,
 }
 
@@ -167,21 +168,32 @@ fn default_method() -> String {
     "POST".to_owned()
 }
 
-/// Remove U+FE0F, which only selects the colored variant of an emoji. Some fonts draw it as a box.
+/// Remove U+FE0F, which some fonts draw as a box.
 fn without_variant(text: &str) -> String {
-    text.replace('\u{fe0f}', "")
+    text.replace(COLOR_VARIANT, "")
+}
+
+/// Whether a text is an emoji that has color by itself.
+///
+/// Digits and signs such as "\u{a9}" also have a variant that is an emoji, but are normal text
+/// unless U+FE0F follows them. `emojis` finds that variant for them too, so compare the result.
+fn is_colored(text: &str) -> bool {
+    emojis::get(text).is_some_and(|emoji| emoji.as_str() == text)
 }
 
 /// Separate an emoji at the start of a text from the rest, if there is one.
 ///
-/// Digits and signs such as "\u{a9}" also have a variant that is an emoji, but are normal text
-/// unless U+FE0F follows them. `emojis` finds that variant for them too, so compare the result.
+/// One emoji can be several characters, for example a person, a skin tone, and a job. A "grapheme"
+/// is all that the user sees as one character, so an emoji is never cut in the middle.
 fn split_emoji(text: &str) -> Option<(&str, &str)> {
-    text.char_indices()
-        .take(MAX_EMOJI_LENGTH)
-        .filter_map(|(start, last)| text.split_at_checked(start.checked_add(last.len_utf8())?))
-        .filter(|(start, _)| emojis::get(start).is_some_and(|emoji| emoji.as_str() == *start))
-        .last()
+    let first = text.graphemes(true).next()?;
+    // `emojis` only knows the usual way to write an emoji. For others, look at each character.
+    let is_emoji = first.contains(COLOR_VARIANT)
+        || is_colored(first)
+        || first
+            .chars()
+            .any(|part| is_colored(part.encode_utf8(&mut [0; 4])));
+    is_emoji.then(|| text.split_at(first.len()))
 }
 
 /// Whether a URL received in a message is safe to open.
@@ -226,7 +238,7 @@ impl Message {
     /// The emoji to show as a picture, and the title without it.
     ///
     /// The emoji is the first one of the tags, or one at the start of the title. Any others stay
-    /// in the title.
+    /// in the title, and so does the first one if the message has an icon, which is the picture.
     pub fn heading(&self) -> Heading {
         let tags = self.tags.iter();
         let emoji: String = tags
@@ -235,11 +247,13 @@ impl Message {
             .collect();
         let text = format!("{emoji} {}", self.title.as_deref().unwrap_or_default());
         let text = text.trim();
-        let (emoji, title) =
-            split_emoji(text).map_or((None, text), |(emoji, title)| (Some(emoji), title.trim()));
+        let split = split_emoji(text).filter(|_| self.icon_url().is_none());
+        let (emoji, title) = split.map_or((None, text), |(emoji, title)| (Some(emoji), title));
+        let title = without_variant(title);
+        let title = Some(title.trim()).filter(|title| !title.is_empty());
         Heading {
             emoji: emoji.map(without_variant),
-            title: without_variant(if title.is_empty() { &self.topic } else { title }),
+            title: title.unwrap_or(&self.topic).to_owned(),
         }
     }
 
@@ -427,6 +441,49 @@ pub mod tests {
         check(Some(&format!("{flag} Mail")), &[], Some(flag), "Mail");
         let coder = "\u{1f469}\u{1f3fd}\u{200d}\u{1f4bb}";
         check(Some(&format!("{coder} Build")), &[], Some(coder), "Build");
+        // A shrugging man, without the U+FE0F that should be at the end.
+        let shrug = "\u{1f937}\u{200d}\u{2642}";
+        check(Some(&format!("{shrug} Host")), &[], Some(shrug), "Host");
+        // A lightning bolt has color by itself, so U+FE0F changes nothing.
+        let bolt = Some("\u{26a1}");
+        check(Some("\u{26a1}\u{fe0f}"), &[], bolt, "cron");
+        check(Some("\u{26a1}\u{fe0f} Power"), &[], bolt, "Power");
+        // Signs that are only emoji because of U+FE0F, or because of the color of the skin.
+        check(Some("\u{a9}\u{fe0f} 2026"), &[], Some("\u{a9}"), "2026");
+        let finger = "\u{261d}\u{1f3fd}";
+        check(Some(&format!("{finger} Up")), &[], Some(finger), "Up");
+    }
+
+    #[test]
+    fn heading_keeps_the_emoji_if_an_icon_takes_its_place() {
+        let title = |icon: &str, title: Option<&str>, tags: &[&str]| {
+            let message = Message {
+                title: title.map(str::to_owned),
+                tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+                icon: Some(icon.to_owned()),
+                ..sample("a", 1, 3)
+            };
+            let heading = message.heading();
+            (heading.emoji.is_some(), heading.title)
+        };
+        let expected = |title: &str| (false, title.to_owned());
+        let icon = "https://a";
+
+        assert_eq!(
+            title(icon, Some("Backup"), &["x"]),
+            expected("\u{274c} Backup")
+        );
+        assert_eq!(
+            title(icon, Some("\u{1f916} Backup"), &[]),
+            expected("\u{1f916} Backup")
+        );
+        assert_eq!(title(icon, None, &["x"]), expected("\u{274c}"));
+        assert_eq!(title(icon, None, &[]), expected("cron"));
+        // This icon is never shown.
+        assert_eq!(
+            title("file:///a", Some("Backup"), &["x"]),
+            (true, "Backup".to_owned())
+        );
     }
 
     #[test]

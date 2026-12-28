@@ -7,6 +7,27 @@ private func parse(_ line: String) throws -> StreamLine {
     try JSONDecoder().decode(StreamLine.self, from: Data(line.utf8))
 }
 
+/// A title, tags, the emoji to show as a picture, and the title without it. With so many, the
+/// compiler takes too long to find out the type by itself.
+private let headings: [(title: String?, tags: [String], emoji: String?, expected: String)] = [
+    ("\u{1F916} Backup", [], "\u{1F916}", "Backup"),
+    ("\u{1F916}Backup", [], "\u{1F916}", "Backup"),
+    ("Backup", ["tada", "nas"], "\u{1F389}", "Backup"),
+    ("Backup \u{1F389}", [], nil, "Backup \u{1F389}"),
+    ("Both", ["warning", "tada"], "\u{26A0}\u{FE0F}", "\u{1F389} Both"),
+    ("3 files, \u{A9} 2026", [], nil, "3 files, \u{A9} 2026"),
+    ("\u{1F916}", [], "\u{1F916}", "cron"),
+    (nil, ["tada"], "\u{1F389}", "cron"),
+    (nil, [], nil, "cron"),
+    // A shrugging man, without the U+FE0F that should be at the end.
+    ("\u{1F937}\u{200D}\u{2642} Host", [], "\u{1F937}\u{200D}\u{2642}", "Host"),
+    // A lightning bolt has color by itself, so U+FE0F changes nothing.
+    ("\u{26A1}\u{FE0F}", [], "\u{26A1}\u{FE0F}", "cron"),
+    // Signs that are only emoji because of U+FE0F, or because of the color of the skin.
+    ("\u{A9}\u{FE0F} 2026", [], "\u{A9}\u{FE0F}", "2026"),
+    ("\u{261D}\u{1F3FD} Up", [], "\u{261D}\u{1F3FD}", "Up"),
+]
+
 @Suite struct MessageTests {
     @Test func minimalMessageGetsDefaults() throws {
         let line = #"{"id":"a","time":5,"expires":9,"event":"message","topic":"cron"}"#
@@ -47,21 +68,31 @@ private func parse(_ line: String) throws -> StreamLine {
         #expect(try parse(#"{"id":"a","time":5,"event":"\#(name)","topic":"t"}"#) == expected)
     }
 
-    @Test(arguments: [
-        ("\u{1F916} Backup", [], "\u{1F916}", "Backup"),
-        ("\u{1F916}Backup", [], "\u{1F916}", "Backup"),
-        ("Backup", ["tada", "nas"], "\u{1F389}", "Backup"),
-        ("Backup \u{1F389}", [], nil, "Backup \u{1F389}"),
-        ("Both", ["warning", "tada"], "\u{26A0}\u{FE0F}", "\u{1F389} Both"),
-        ("3 files, \u{A9} 2026", [], nil, "3 files, \u{A9} 2026"),
-        ("\u{1F916}", [], "\u{1F916}", "cron"),
-        (nil, ["tada"], "\u{1F389}", "cron"),
-        (nil, [], nil, "cron"),
-    ])
+    @Test(arguments: headings)
     func headingShowsTheFirstEmojiAsPicture(
         title: String?, tags: [String], emoji: String?, expected: String
     ) {
         var message = sample("a")
+        message.title = title
+        message.tags = tags
+
+        #expect(message.heading.emoji == emoji)
+        #expect(message.heading.title == expected)
+    }
+
+    @Test(arguments: [
+        ("https://a.example", "Backup", ["x"], nil, "\u{274C} Backup"),
+        ("https://a.example", "\u{1F916} Backup", [], nil, "\u{1F916} Backup"),
+        ("https://a.example", nil, ["x"], nil, "\u{274C}"),
+        ("https://a.example", nil, [], nil, "cron"),
+        // This icon is never shown.
+        ("file:///a", "Backup", ["x"], "\u{274C}", "Backup"),
+    ])
+    func headingKeepsTheEmojiIfAnIconTakesItsPlace(
+        icon: String, title: String?, tags: [String], emoji: String?, expected: String
+    ) {
+        var message = sample("a")
+        message.icon = icon
         message.title = title
         message.tags = tags
 
