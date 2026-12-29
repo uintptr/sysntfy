@@ -10,6 +10,8 @@ use eframe::egui::{
     CentralPanel, Context, Frame, Key, OpenUrl, Ui, ViewportBuilder, ViewportCommand, Visuals,
     X11WindowType,
 };
+#[cfg(target_os = "linux")]
+use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
 use crate::{
     backend::{ConnectionStatus, Paths, Session},
@@ -34,6 +36,9 @@ const REOPEN_DELAY: Duration = Duration::from_millis(300);
 /// How long to keep asking for the focus after showing the window. Requests are ignored until
 /// the X server reports the window as visible.
 const FOCUS_ATTEMPTS: Duration = Duration::from_secs(1);
+/// How often to check whether the window manager is done with the keyboard. If it then gives the
+/// focus to another window, nothing else reports that.
+const GRAB_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -78,8 +83,33 @@ pub fn viewport() -> ViewportBuilder {
         // window behind the ones of the active program. Floating windows are above those.
         viewport.with_always_on_top().with_transparent(true)
     } else {
-        viewport
+        // Window Maker chooses the position itself, unless the window is created with one. The
+        // values do not matter: `show_window` moves the window next to the tile.
+        viewport.with_position([0.0, 0.0])
     }
+}
+
+/// Whether the window only seems to have lost the focus, because the window manager borrows the
+/// keyboard while the user moves the window.
+#[cfg(target_os = "linux")]
+fn is_keyboard_borrowed(dock: &Dock, frame: &eframe::Frame) -> bool {
+    let Ok(RawWindowHandle::Xlib(handle)) = frame.window_handle().map(|handle| handle.as_raw())
+    else {
+        return false;
+    };
+    // X11 identifiers have 32 bits, but the C type in the handle has 64.
+    u32::try_from(handle.window).is_ok_and(|window| {
+        dock.has_focus(window).unwrap_or_else(|error| {
+            tracing::error!("{error}");
+            false
+        })
+    })
+}
+
+/// macOS does not take the focus away while the user moves a window.
+#[cfg(not(target_os = "linux"))]
+fn is_keyboard_borrowed(_dock: &Dock, _frame: &eframe::Frame) -> bool {
+    false
 }
 
 /// Units of an [`Anchor`] per egui point.
@@ -242,7 +272,7 @@ impl App {
     /// clicks elsewhere.
     ///
     /// The settings stay open so that a token can be copied from another window.
-    fn track_focus(&mut self, ctx: &Context) {
+    fn track_focus(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let WindowState::Visible { since, focused } = &mut self.window else {
             return;
         };
@@ -258,8 +288,14 @@ impl App {
             // Each viewport command also schedules another frame, which repeats this check.
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
-        if escape || (lost_focus && self.page == Page::History) {
+        if escape {
             self.hide_window(ctx);
+        } else if lost_focus && self.page == Page::History {
+            if is_keyboard_borrowed(&self.dock, frame) {
+                ctx.request_repaint_after(GRAB_CHECK_INTERVAL);
+            } else {
+                self.hide_window(ctx);
+            }
         }
     }
 }
@@ -281,7 +317,7 @@ impl eframe::App for App {
         self.handle_dock(ctx);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let WindowState::Hidden { since } = self.window {
             // eframe shows every window after its first frame, even one created hidden.
@@ -291,7 +327,7 @@ impl eframe::App for App {
             }
             return;
         }
-        self.track_focus(&ctx);
+        self.track_focus(&ctx, frame);
         self.textures.poll(&ctx);
         let frame = Frame::central_panel(ui.style())
             .inner_margin(WINDOW_MARGIN)
@@ -311,5 +347,16 @@ impl eframe::App for App {
                     }
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn window_maker_does_not_choose_the_position() {
+        assert!(viewport().position.is_some());
     }
 }

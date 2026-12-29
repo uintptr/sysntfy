@@ -310,6 +310,27 @@ impl Dock {
         *current = face;
         self.tile.paint(face)
     }
+
+    /// Ask the X server whether a window has the keyboard focus.
+    ///
+    /// A window is also told that it lost the focus when the window manager only borrows the
+    /// keyboard, for example while the user moves the window. The answer is still true then.
+    ///
+    /// # Arguments
+    ///
+    /// * `window` - X11 identifier of the window
+    ///
+    /// # Errors
+    ///
+    /// Returns `DockError` if the X server cannot be reached.
+    #[cfg_attr(
+        feature = "wings",
+        expect(dead_code, reason = "the test does not hide its window yet")
+    )]
+    pub fn has_focus(&self, window: Window) -> Result<bool, DockError> {
+        let reply = self.tile.connection.get_input_focus()?.reply()?;
+        Ok(reply.focus == window)
+    }
 }
 
 #[cfg(test)]
