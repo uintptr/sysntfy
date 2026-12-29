@@ -1,4 +1,4 @@
-//! Draws the dock tile: a bell with the unread count below it, in the style of an LCD.
+//! Draws the dock tile: the ntfy logo with the unread count below it, in the style of an LCD.
 
 use super::Face;
 
@@ -19,24 +19,40 @@ const OFFLINE: Rgb = (96, 96, 96);
 /// A monochrome picture: one string per row, with `#` for every lit dot.
 type Glyph = [&'static str];
 
-const BELL: &Glyph = &[
-    ".....##.....",
-    "....####....",
-    "...######...",
-    "..########..",
-    "..########..",
-    "..########..",
-    "..########..",
-    ".##########.",
-    "############",
-    "............",
-    "....####....",
+/// The ntfy logo, redrawn from `assets/ntfy.svg` so that it is sharp in one color at this size.
+const LOGO: &Glyph = &[
+    "...########################...",
+    ".############################.",
+    ".############################.",
+    "#####....................#####",
+    "####......................####",
+    "###........................###",
+    "###...###..................###",
+    "###...####.................###",
+    "###....####................###",
+    "###.....####...............###",
+    "###......####..............###",
+    "###.......####.............###",
+    "###......####..............###",
+    "###.....####...............###",
+    "###....####................###",
+    "###...####.....########....###",
+    "###...###......########....###",
+    "###........................###",
+    "####......................####",
+    "#####....................#####",
+    "#############################.",
+    "#############################.",
+    "###########################...",
+    "#######.......................",
+    "####..........................",
+    "##............................",
 ];
 
-const BELL_WIDTH: u16 = 12;
-const BELL_SCALE: u16 = 2;
-const BELL_LEFT: u16 = (FACE_SIZE - BELL_WIDTH * BELL_SCALE) / 2;
-const BELL_TOP: u16 = 5;
+const LOGO_WIDTH: u16 = 30;
+const LOGO_SCALE: u16 = 1;
+const LOGO_LEFT: u16 = (FACE_SIZE - LOGO_WIDTH * LOGO_SCALE) / 2;
+const LOGO_TOP: u16 = 3;
 
 const DIGIT_WIDTH: u16 = 5;
 const DIGIT_HEIGHT: u16 = 7;
@@ -154,7 +170,7 @@ impl Face {
     pub fn render(self) -> Canvas {
         let mut canvas = Canvas::new();
         let color = self.color();
-        canvas.draw(BELL, BELL_SCALE, (BELL_LEFT, BELL_TOP), color);
+        canvas.draw(LOGO, LOGO_SCALE, (LOGO_LEFT, LOGO_TOP), color);
 
         let label = self.count_label();
         let label_width = label
@@ -193,6 +209,23 @@ mod tests {
         assert_eq!(face(0, false, true).color(), IDLE);
         assert_eq!(face(3, false, true).color(), ACTIVE);
         assert_eq!(face(3, true, true).color(), URGENT);
+    }
+
+    #[test]
+    fn logo_is_centered_above_the_count() {
+        assert!(LOGO.iter().all(|row| row.len() == usize::from(LOGO_WIDTH)));
+
+        let canvas = face(0, false, true).render();
+        let lit = |row: u16| {
+            canvas
+                .pixels()
+                .filter(move |(_, y, color)| *y == row && *color == IDLE)
+                .count()
+        };
+
+        // The first row of the logo has 24 dots. The row above the count is empty.
+        assert_eq!(lit(LOGO_TOP), 24);
+        assert_eq!(lit(DIGIT_TOP - 1), 0);
     }
 
     #[test]
