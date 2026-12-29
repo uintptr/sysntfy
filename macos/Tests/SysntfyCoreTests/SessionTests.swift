@@ -143,6 +143,21 @@ private func eventually(_ condition: () -> Bool) async throws {
         }
     }
 
+    @Test func deletionOnAnotherDeviceRemovesTheMessageHere() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory)
+            session.loadHistory()
+            var deletion = sample("deletion")
+            deletion.sequenceID = "a"
+
+            session.receive(sample("a"), sample("b"))
+            session.receive(.deletion(deletion))
+
+            #expect(session.ids == ["b"])
+            #expect(session.unread.count == 1)
+        }
+    }
+
     @Test func answersAreSentToWebAddressesOnly() async throws {
         try await withDirectory { directory in
             let session = try Session(directory: directory)

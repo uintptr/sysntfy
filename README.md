@@ -41,7 +41,9 @@ A topic can also have quiet hours: click the moon next to it, and choose the hou
 messages then stay hidden until the quiet hours end, unless their priority is high or urgent.
 
 The trash can deletes a notification from this computer, and asks the server to delete it from your
-other devices.
+other devices: other computers with sysntfy, and the ntfy apps for Android and the web. The one for
+iPhone does not support this yet. A computer that is off deletes it later, as long as the server still
+has the request, which is 12 hours by default.
 
 On macOS, the settings and notifications are stored in `~/Library/Application Support/sysntfy`.
 

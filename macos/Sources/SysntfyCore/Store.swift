@@ -189,12 +189,33 @@ final class Store {
             "UPDATE messages SET read = 1 WHERE read = 0 AND \(Self.isVisible)", values(for: quiet))
     }
 
-    /// Delete one message.
+    /// Delete a message and its other updates, which have the same topic and sequence.
     ///
-    /// Its content is erased, but an empty row stays until ``prune(before:)`` removes it. The row
-    /// stops the server from delivering the message again, and keeps ``latestID()`` right.
-    func delete(id: String) throws {
-        try run("UPDATE messages SET read = 1, body = '' WHERE id = ?", [.text(id)])
+    /// Their content is erased, but empty rows stay until ``prune(before:)`` removes them. The rows
+    /// stop the server from delivering the messages again, and keep ``latestID()`` right.
+    func delete(_ message: Message) throws {
+        // As in `isVisible`, `CASE` keeps SQLite away from the empty body of deleted messages.
+        try run(
+            """
+            UPDATE messages SET read = 1, body = '' WHERE CASE WHEN body != '' THEN
+                json_extract(body, '$.topic') = ?
+                AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
+            END
+            """, [.text(message.topic), .text(message.sequence)])
+    }
+
+    /// Delete a message because the server says so.
+    ///
+    /// After a reconnection, the server can repeat a deletion that is already done. By then, there
+    /// may be a new message with the same sequence, which has to stay. So the deletion is
+    /// remembered like a discarded message, and only done once.
+    func apply(deletion: Message) throws {
+        let done = try run("SELECT id FROM messages WHERE id = ?", [.text(deletion.id)]) {
+            $0.text(0)
+        }
+        guard done.isEmpty else { return }
+        try delete(deletion)
+        try discard(deletion)
     }
 
     /// Count the unread messages, except the ones that quiet hours hide.

@@ -27,6 +27,9 @@ pub enum Event {
     Keepalive,
     /// A published message. `Box` keeps it on the heap so that the other variants stay small.
     Message(Box<Message>),
+    /// A message was deleted on another device, or on this one. This has an identifier and a time
+    /// of its own, but the topic and the sequence of that message.
+    MessageDelete(Box<Message>),
     /// Any event this client does not know about.
     #[serde(other)]
     Other,
@@ -391,11 +394,25 @@ pub mod tests {
         for (name, expected) in [
             ("open", Event::Open),
             ("keepalive", Event::Keepalive),
-            ("message_delete", Event::Other),
+            ("message_clear", Event::Other),
         ] {
             let line = format!(r#"{{"id":"a","time":5,"event":"{name}","topic":"t"}}"#);
             assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn parses_deletions() {
+        let line = r#"{"id":"d","sequence_id":"a","time":5,"event":"message_delete","topic":"t"}"#;
+
+        let Event::MessageDelete(deletion) = serde_json::from_str(line).unwrap() else {
+            panic!("expected a deletion");
+        };
+
+        assert_eq!(
+            (deletion.id.as_str(), deletion.sequence(), deletion.time),
+            ("d", "a", 5)
+        );
     }
 
     #[test]

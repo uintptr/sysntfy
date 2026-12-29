@@ -43,7 +43,7 @@ extension Store {
             work("before", time: 9), work("hidden", time: 10),
             work("urgent", time: 11, priority: 4), work("deleted", time: 12),
             sample("other", time: 13), sample("other-hidden", time: 14))
-        try store.delete(id: "deleted")
+        try store.delete(work("deleted", time: 12))
 
         #expect(
             try store.recent(limit: 10, during: quiet).map(\.id) == ["other", "urgent", "before"])
@@ -68,12 +68,32 @@ extension Store {
     @Test func deletedMessageDoesNotComeBack() throws {
         let store = try store(sample("a", time: 1), sample("b", time: 2, priority: 5))
 
-        try store.delete(id: "b")
+        try store.delete(sample("b", time: 2, priority: 5))
         try store.insert(sample("b", time: 2, priority: 5))
 
         #expect(try store.ids() == ["a"])
         #expect(try store.unread() == Unread(count: 1, isUrgent: false))
         #expect(try store.latestID() == "b")
+    }
+
+    @Test func deletionFromTheServerRemovesAllUpdatesButOnlyOnce() throws {
+        func backup(_ id: String, topic: String = "cron") -> Message {
+            var message = sample(id, time: 1)
+            message.topic = topic
+            message.sequenceID = "backup"
+            return message
+        }
+        let store = try store(
+            sample("a", time: 1), backup("start"), backup("other", topic: "work"), backup("end"))
+
+        try store.apply(deletion: backup("deletion"))
+        #expect(try store.ids() == ["other", "a"])
+        #expect(try store.unread().count == 2)
+        #expect(try store.latestID() == "deletion")
+
+        try store.insert(backup("next"))
+        try store.apply(deletion: backup("deletion"))
+        #expect(try store.ids() == ["next", "other", "a"])
     }
 
     @Test func discardedMessageNeverShowsUpButMovesTheResumePoint() throws {

@@ -178,6 +178,9 @@ impl Session {
                         self.store.insert(&message)
                     });
                 }
+                StreamEvent::Deletion(deletion) => {
+                    logged(self.store.apply_deletion(&deletion));
+                }
             }
         }
         if changed {
@@ -265,16 +268,18 @@ impl Session {
     }
 
     /// Delete a loaded message here at once, and on the user's other devices in the background.
+    ///
+    /// This includes the other updates of the message, because the server deletes them together.
     pub fn delete<S>(&mut self, id: S)
     where
         S: AsRef<str>,
     {
-        let id = id.as_ref();
-        if let Some(message) = self.loaded(id).cloned() {
-            let wake = self.waker();
-            self.actions.delete(&self.config, &message, wake);
-        }
-        logged(self.store.delete(id));
+        let Some(message) = self.loaded(id.as_ref()).cloned() else {
+            return;
+        };
+        let wake = self.waker();
+        self.actions.delete(&self.config, &message, wake);
+        logged(self.store.delete(&message));
         self.refresh();
     }
 
@@ -505,6 +510,28 @@ mod tests {
 
         session.unload_history();
         assert_eq!(session.failed_deletion(), None);
+    }
+
+    #[test]
+    fn deletion_on_another_device_removes_the_message_here() {
+        let (mut session, _wakes) = session();
+        session.load_history();
+        let deletion = Message {
+            sequence_id: Some("a".to_owned()),
+            ..sample("deletion", clock::now(), 3)
+        };
+
+        receive(
+            &mut session,
+            [
+                message("a"),
+                message("b"),
+                StreamEvent::Deletion(Box::new(deletion)),
+            ],
+        );
+
+        assert_eq!(ids(&session), ["b"]);
+        assert_eq!(session.unread().count, 1);
     }
 
     #[test]

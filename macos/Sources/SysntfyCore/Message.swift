@@ -5,6 +5,9 @@ enum StreamLine: Equatable {
     /// The subscription is established, or the server gave a sign of life.
     case alive
     case message(Message)
+    /// A message was deleted on another device, or on this one. This has an identifier and a time
+    /// of its own, but the topic and the sequence of that message.
+    case deletion(Message)
     /// An event that this app does not know about.
     case other
 }
@@ -19,6 +22,7 @@ extension StreamLine: Decodable {
         switch try fields.decode(String.self, forKey: .event) {
         case "open", "keepalive": self = .alive
         case "message": self = .message(try Message(from: decoder))
+        case "message_delete": self = .deletion(try Message(from: decoder))
         default: self = .other
         }
     }

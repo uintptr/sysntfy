@@ -4,6 +4,8 @@ import Testing
 @testable import SysntfyCore
 
 private let message = #"{"id":"m1","time":5,"event":"message","topic":"cron"}"#
+private let deletion =
+    #"{"id":"d1","sequence_id":"m1","time":5,"event":"message_delete","topic":"cron"}"#
 private let accepted = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
 
 private func stream(_ server: String) throws -> MessageStream {
@@ -24,17 +26,21 @@ private func stream(_ server: String) throws -> MessageStream {
 
     @Test func connectionIsAuthenticatedAndResumesAfterItIsLost() async throws {
         let server = try await LocalServer(
-            reply: "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nnot json\n\(message)\n")
+            reply: "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
+                + "not json\n\(message)\n\(deletion)\n")
 
-        let events = try await stream(server.address).events(after: nil).first(4)
+        let events = try await stream(server.address).events(after: nil).first(5)
         let requests = try await server.requests.first(2)
 
-        let received = StreamEvent.message(Message(id: "m1", time: 5, topic: "cron"))
-        #expect(
-            events == [.online, received, .offline("The server closed the connection."), .online])
+        let received = [
+            StreamEvent.message(Message(id: "m1", time: 5, topic: "cron")),
+            .deletion(Message(id: "d1", sequenceID: "m1", time: 5, topic: "cron")),
+        ]
+        let reconnected = [StreamEvent.offline("The server closed the connection."), .online]
+        #expect(events == [.online] + received + reconnected)
         #expect(requests[0].hasPrefix("GET /cron,builds/json?since=all "))
         #expect(requests[0].lowercased().contains("authorization: bearer tk_test"))
-        #expect(requests[1].hasPrefix("GET /cron,builds/json?since=m1 "))
+        #expect(requests[1].hasPrefix("GET /cron,builds/json?since=d1 "))
     }
 
     /// A message must not wait until more data arrives, or until the connection ends.

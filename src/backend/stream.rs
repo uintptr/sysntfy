@@ -30,6 +30,8 @@ pub enum StreamEvent {
     Offline(String),
     /// A message arrived.
     Message(Box<Message>),
+    /// A message was deleted, as described by [`Event::MessageDelete`].
+    Deletion(Box<Message>),
 }
 
 #[derive(Debug, Error)]
@@ -93,6 +95,10 @@ where
                 Ok(Event::Message(message)) => {
                     self.since = Some(message.id.clone());
                     self.report(StreamEvent::Message(message))?;
+                }
+                Ok(Event::MessageDelete(deletion)) => {
+                    self.since = Some(deletion.id.clone());
+                    self.report(StreamEvent::Deletion(deletion))?;
                 }
                 Ok(Event::Other) => {}
                 Err(error) => tracing::warn!("ignoring an unreadable event: {error}"),
@@ -204,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_bad_lines_and_remembers_the_last_message() {
+    fn skips_bad_lines_and_remembers_the_last_event() {
         let (events, receiver) = mpsc::channel();
         let mut subscriber = Subscriber {
             agent: Agent::new_with_defaults(),
@@ -213,16 +219,23 @@ mod tests {
             events,
             wake: || {},
         };
-        let input = format!("not json\n{{\"event\":\"keepalive\"}}\n{MESSAGE}\n");
+        let deletion = MESSAGE
+            .replace("m1", "d1")
+            .replace("message", "message_delete");
+        let input = format!("not json\n{{\"event\":\"keepalive\"}}\n{MESSAGE}\n{deletion}\n");
 
         let result = subscriber.read_events(input.as_bytes());
 
         assert!(matches!(result, Err(StreamError::Closed)));
-        assert_eq!(subscriber.since.as_deref(), Some("m1"));
+        assert_eq!(subscriber.since.as_deref(), Some("d1"));
         let reported: Vec<_> = receiver.try_iter().collect();
         assert!(matches!(
             reported.as_slice(),
-            [StreamEvent::Online, StreamEvent::Message(_)]
+            [
+                StreamEvent::Online,
+                StreamEvent::Message(_),
+                StreamEvent::Deletion(_)
+            ]
         ));
     }
 

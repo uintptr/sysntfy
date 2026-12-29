@@ -9,6 +9,8 @@ enum StreamEvent: Equatable, Sendable {
     case offline(String)
     /// A message arrived.
     case message(Message)
+    /// A message was deleted, as described by ``StreamLine/deletion(_:)``.
+    case deletion(Message)
 }
 
 /// A subscription to the topics of a server.
@@ -72,6 +74,9 @@ struct MessageStream: Equatable, Sendable {
                     case .message(let message):
                         last = message.id
                         report(.message(message))
+                    case .deletion(let deletion):
+                        last = deletion.id
+                        report(.deletion(deletion))
                     case .other: break
                     }
                 }

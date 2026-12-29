@@ -169,23 +169,46 @@ impl Store {
         Ok(())
     }
 
-    /// Delete one message.
+    /// Delete a message and its other updates, which have the same topic and sequence.
     ///
-    /// Its content is erased, but an empty row stays until [`Store::prune`] removes it. The row
-    /// stops the server from delivering the message again, and keeps [`Store::latest_id`] right.
+    /// Their content is erased, but empty rows stay until [`Store::prune`] removes them. The rows
+    /// stop the server from delivering the messages again, and keep [`Store::latest_id`] right.
     ///
     /// # Errors
     ///
     /// Returns `StoreError::Database` if the update fails.
-    pub fn delete<S>(&self, id: S) -> Result<(), StoreError>
-    where
-        S: AsRef<str>,
-    {
-        self.connection.execute(
-            "UPDATE messages SET read = 1, body = '' WHERE id = ?",
-            [id.as_ref()],
-        )?;
+    pub fn delete(&self, message: &Message) -> Result<(), StoreError> {
+        // As in `IS_VISIBLE`, `CASE` keeps SQLite away from the empty body of deleted messages.
+        self.connection
+            .prepare_cached(
+                "UPDATE messages SET read = 1, body = '' WHERE CASE WHEN body != '' THEN
+                     json_extract(body, '$.topic') = ?
+                     AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
+                 END",
+            )?
+            .execute([message.topic.as_str(), message.sequence()])?;
         Ok(())
+    }
+
+    /// Delete a message because the server says so.
+    ///
+    /// After a reconnection, the server can repeat a deletion that is already done. By then, there
+    /// may be a new message with the same sequence, which has to stay. So the deletion is
+    /// remembered like a discarded message, and only done once.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the history cannot be read or written.
+    pub fn apply_deletion(&self, deletion: &Message) -> Result<(), StoreError> {
+        let is_done = self
+            .connection
+            .prepare_cached("SELECT 1 FROM messages WHERE id = ?")?
+            .exists([&deletion.id])?;
+        if is_done {
+            return Ok(());
+        }
+        self.delete(deletion)?;
+        self.discard(deletion)
     }
 
     /// Count the unread messages, except the ones that quiet hours hide.
@@ -384,7 +407,7 @@ mod tests {
             sample("other", 13, 3),
             sample("other-hidden", 14, 3),
         ]);
-        store.delete("deleted").unwrap();
+        store.delete(&work("deleted", 12, 3)).unwrap();
 
         assert_eq!(ids(&store, &quiet), ["other", "urgent", "before"]);
         let unread = Unread {
@@ -421,7 +444,7 @@ mod tests {
     fn deleted_message_does_not_come_back() {
         let store = store_with(&[sample("a", 1, 3), sample("b", 2, 5)]);
 
-        store.delete("b").unwrap();
+        store.delete(&sample("b", 2, 5)).unwrap();
         store.insert(&sample("b", 2, 5)).unwrap();
 
         assert_eq!(ids(&store, &LOUD), ["a"]);
@@ -433,6 +456,30 @@ mod tests {
             }
         );
         assert_eq!(store.latest_id().unwrap().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn deletion_from_the_server_removes_all_updates_but_only_once() {
+        let backup = |id, topic: &str| Message {
+            topic: topic.to_owned(),
+            sequence_id: Some("backup".to_owned()),
+            ..sample(id, 1, 3)
+        };
+        let store = store_with(&[
+            sample("a", 1, 3),
+            backup("start", "cron"),
+            backup("other", "work"),
+            backup("end", "cron"),
+        ]);
+
+        store.apply_deletion(&backup("deletion", "cron")).unwrap();
+        assert_eq!(ids(&store, &LOUD), ["other", "a"]);
+        assert_eq!(store.unread(&LOUD).unwrap().count, 2);
+        assert_eq!(store.latest_id().unwrap().as_deref(), Some("deletion"));
+
+        store.insert(&backup("next", "cron")).unwrap();
+        store.apply_deletion(&backup("deletion", "cron")).unwrap();
+        assert_eq!(ids(&store, &LOUD), ["next", "other", "a"]);
     }
 
     #[test]

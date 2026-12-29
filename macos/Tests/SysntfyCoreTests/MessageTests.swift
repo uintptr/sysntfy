@@ -62,10 +62,17 @@ private let headings: [(title: String?, tags: [String], emoji: String?, expected
     }
 
     @Test(arguments: [
-        ("open", StreamLine.alive), ("keepalive", .alive), ("message_delete", .other),
+        ("open", StreamLine.alive), ("keepalive", .alive), ("message_clear", .other),
     ])
     func controlEventsAreParsed(name: String, expected: StreamLine) throws {
         #expect(try parse(#"{"id":"a","time":5,"event":"\#(name)","topic":"t"}"#) == expected)
+    }
+
+    @Test func deletionIsParsed() throws {
+        let line = #"{"id":"d","sequence_id":"a","time":5,"event":"message_delete","topic":"t"}"#
+
+        let deletion = Message(id: "d", sequenceID: "a", time: 5, topic: "t")
+        #expect(try parse(line) == .deletion(deletion))
     }
 
     @Test(arguments: headings)

@@ -143,6 +143,7 @@ public final class Session {
                     try store.insert(message)
                 }
             }
+        case .deletion(let deletion): attempt { try store.apply(deletion: deletion) }
         }
         refresh()
     }
@@ -200,9 +201,12 @@ public final class Session {
     }
 
     /// Delete a loaded message here at once, and on the user's other devices in the background.
+    ///
+    /// This includes the other updates of the message, because the server deletes them together.
     public func delete(_ id: String) {
+        guard let message = loaded(id) else { return }
         failedDeletion = nil
-        if let request = loaded(id).flatMap({ URLRequest(deleting: $0, using: configuration) }) {
+        if let request = URLRequest(deleting: message, using: configuration) {
             Task {
                 do {
                     try await request.send()
@@ -211,7 +215,7 @@ public final class Session {
                 }
             }
         }
-        attempt { try store.delete(id: id) }
+        attempt { try store.delete(message) }
         refresh()
     }
 
