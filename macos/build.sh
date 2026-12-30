@@ -3,7 +3,8 @@
 # use `macos/build.sh --arch arm64 --arch x86_64`.
 #
 # To sign with a certificate, put its name in SYSNTFY_SIGN_IDENTITY, such as "Developer ID
-# Application". `security find-identity -v -p codesigning` lists the ones on this Mac.
+# Application". `security find-identity -v -p codesigning` lists the ones on this Mac. The default,
+# `-`, is a signature without a certificate.
 set -eu
 
 cd "$(dirname "$0")"
@@ -23,7 +24,7 @@ version=$(sed -n '/^\[package\]$/,/^$/s/^version = "\(.*\)"$/\1/p' ../Cargo.toml
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 
 # Arm Macs only start signed programs. By default, the signature needs no developer account.
-if [ -z "${SYSNTFY_SIGN_IDENTITY:-}" ]; then
+if [ "${SYSNTFY_SIGN_IDENTITY:--}" = - ]; then
     codesign --force --sign - "$app"
 else
     # Apple only notarizes apps with a trusted time in their signature, and the hardened runtime.
