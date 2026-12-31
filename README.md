@@ -3,6 +3,16 @@
 A small desktop client for [ntfy](https://ntfy.sh) notifications. It lives in the menu bar on macOS,
 and in the Window Maker dock on Linux.
 
+<p>
+  <img src="assets/screenshots/notifications.png" width="380" alt="The list of notifications">
+  <img src="assets/screenshots/settings.png" width="380" alt="The settings, with quiet hours for one topic">
+</p>
+
+These are from Linux. In the dock, the number counts the unread notifications, and turns red when one
+of them is urgent:
+
+<img src="assets/screenshots/tile.png" width="144" alt="Two dock tiles: 2 unread in teal, and 3 unread in red">
+
 ## Install
 
 First, get the source:
@@ -52,7 +62,8 @@ SYSNTFY_SIGN_IDENTITY=- macos/install.sh
 1. Start sysntfy.
 2. Right-click its icon to open the settings. Enter your server and topics, and an access token if
    the server needs one.
-3. Left-click the icon to see your notifications. The red bubble counts the unread ones.
+3. Left-click the icon to see your notifications. The red bubble on macOS, or the number on Linux,
+   counts the unread ones.
 
 Turn a topic off in the settings to ignore its new messages for a while. The version that is running
 is at the bottom of the settings.
