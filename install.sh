@@ -8,10 +8,12 @@
 #   curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh -s -- ntfy
 #
 # The app for macOS goes to /Applications, or to $SYSNTFY_INSTALL_DIR if it is set. The programs go to
-# ~/.local/bin, or to another directory with this, which asks for your password if it has to:
+# ~/.local/bin, or to another directory:
 #
 #   curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh |
-#       sh -s -- --location /usr/local/bin
+#       sudo sh -s -- ntfy --location /usr/local/bin
+#
+# Without sudo, this only uses it to write to that directory, and only if it has to.
 set -eu
 
 releases=https://github.com/uintptr/sysntfy/releases
@@ -76,6 +78,7 @@ main() {
         *) fail "there is no download for $system on $(uname -m)" ;;
     esac
     if [ "$system" = Darwin ] && [ "$parts" != ntfy ]; then
+        [ "$(id -u)" -ne 0 ] || fail "the app would belong to root, so run this without sudo"
         macos=$(sw_vers -productVersion)
         [ "${macos%%.*}" -ge 14 ] || fail "the app needs macOS 14 or newer, not $macos"
         directory=${SYSNTFY_INSTALL_DIR:-/Applications}
@@ -130,6 +133,8 @@ main() {
     if [ "$system-$parts" = 'Linux-sysntfy ntfy' ]; then
         echo "If an older sysntfy is running, quit it from its settings and start it again."
     fi
+    # With sudo, the PATH and the home directory can be the ones of root.
+    [ -z "${SUDO_USER:-}" ] || return 0
     found=$(command -v ntfy || true)
     case $found in
         "$bin/ntfy") ;;

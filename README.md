@@ -29,14 +29,15 @@ only that one, for example on a server:
 curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh -s -- ntfy
 ```
 
-To put the programs in another directory, add `--location`. It asks for your password if only an
-administrator can write there:
+To put it in another directory, add `--location`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh -s -- ntfy --location /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sudo sh -s -- ntfy --location /usr/local/bin
 ```
 
-The app for macOS is not affected by it: set `SYSNTFY_INSTALL_DIR` for another directory than `/Applications`.
+To install the app as well, leave out `ntfy`, and on macOS also `sudo`: the installer then asks for your
+password itself if it needs it. The app for macOS still goes to `/Applications`, or to
+`SYSNTFY_INSTALL_DIR` if you set it.
 
 ### From source
 
