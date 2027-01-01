@@ -49,6 +49,9 @@ final class AppModel {
         }
         session?.resume()
         update()
+        // The server does not know that these may be there.
+        let leftovers = [NotificationID.removals, NotificationID.closed]
+        Task { await UNUserNotificationCenter.current().remove(leftovers) }
     }
 
     /// The app is not on the screen anymore. iOS stops it soon, and would break the connection.
@@ -151,6 +154,21 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(100))
         }
         return false
+    }
+
+    /// The user answered a question in its notification.
+    ///
+    /// - Returns: Why this failed, if it did
+    func answer(_ payload: PushPayload, with answer: Answer) async -> AnswerError? {
+        if session == nil {
+            open()
+        }
+        guard let session else { return .notSent(failure ?? "") }
+        let error = await session.answer(payload, with: answer)
+        updateBadge()
+        await badge?.value
+        await session.finish()
+        return error
     }
 
     /// The user tapped on a notification.

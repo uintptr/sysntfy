@@ -14,13 +14,13 @@ public enum ConnectionStatus: Equatable, Sendable {
     case offline(String)
 }
 
-/// Progress of the request behind an answer button.
+/// Progress of an answer, or of the request behind a button.
 public enum AnswerStatus: Equatable, Sendable {
-    /// The request is on its way.
+    /// It is on its way.
     case sending
-    /// The server accepted the request.
+    /// The server accepted it.
     case sent
-    /// The request failed, with the reason.
+    /// It failed, with the reason.
     case failed(String)
 }
 
@@ -56,12 +56,13 @@ public final class Session {
     /// the screen.
     @ObservationIgnored public var onRemoval: @MainActor ([Removal]) async -> Void = { _ in }
 
-    private struct Answer: Hashable {
+    /// An action of a message. The question has no index, since there is only one.
+    private struct ActionID: Hashable {
         let message: String
-        let index: Int
+        let index: Int?
     }
 
-    private var answers: [Answer: AnswerStatus] = [:]
+    private var answers: [ActionID: AnswerStatus] = [:]
     /// Everything that was sent before this time has arrived.
     private var lastCaughtUp = Date.distantPast
     /// How many messages to load: none while the history is not on screen.
@@ -163,7 +164,12 @@ public final class Session {
 
     /// Wait until everything that the user did is sent, or has failed.
     public func finish() async {
-        await work?.value
+        // Something that the user did can start more, such as taking a notification away.
+        var last: Task<Void, Never>?
+        repeat {
+            last = work
+            await last?.value
+        } while work != last
     }
 
     private func remove(_ removals: [Removal]) {
@@ -339,22 +345,76 @@ public final class Session {
     ///   - index: Position given by the button
     public func answer(_ id: String, index: Int) {
         if let request = loaded(id)?.request(at: index).flatMap({ URLRequest($0) }) {
-            let answer = Answer(message: id, index: index)
-            answers[answer] = .sending
-            perform { [self] in
-                do {
-                    try await request.send()
-                    answers[answer] = .sent
-                } catch {
-                    answers[answer] = .failed(error.localizedDescription)
-                }
-            }
+            perform(ActionID(message: id, index: index)) { try await request.send() }
         }
         markRead(id)
     }
 
-    /// Progress of ``answer(_:index:)``, or `nil` if that button was not used.
-    public func answerStatus(_ id: String, index: Int) -> AnswerStatus? {
-        answers[Answer(message: id, index: index)]
+    /// Answer the question of a loaded message in the background.
+    ///
+    /// The message then counts as read, but not before the server has the answer.
+    public func answer(_ id: String, with answer: Answer) {
+        guard let message = loaded(id) else { return }
+        _ = send(answer, to: id, in: message.topic)
+    }
+
+    /// Answer the question of a notification, whose message may not have arrived yet.
+    ///
+    /// - Returns: Why this failed, if it did
+    public func answer(_ payload: PushPayload, with answer: Answer) async -> AnswerError? {
+        guard let id = payload.messageID, let topic = configuration.topic(of: payload) else {
+            return .notSent("Its topic is not in the settings anymore.")
+        }
+        return await send(answer, to: id, in: topic.name).value
+    }
+
+    /// Start to send an answer. The list shows the progress, and ``finish()`` waits for it.
+    ///
+    /// - Returns: A task that ends with the reason why this failed, if it did
+    private func send(_ answer: Answer, to id: String, in topic: String)
+        -> Task<AnswerError?, Never>
+    {
+        let request = Task { await self.answer(id, in: topic, with: answer) }
+        perform(ActionID(message: id, index: nil)) {
+            if let error = await request.value { throw error }
+        }
+        return request
+    }
+
+    private func answer(_ id: String, in topic: String, with answer: Answer) async -> AnswerError? {
+        do {
+            let event = try await configuration.send(answer, to: id, in: topic)
+            attempt { try store.apply(answerTo: id, event) }
+            remove([Removal(event)])
+        } catch {
+            if !error.canRetry {
+                markRead(id)
+            }
+            return error
+        }
+        markRead(id)
+        return nil
+    }
+
+    /// Start an action, and keep track of its progress.
+    private func perform(_ action: ActionID, _ operation: @escaping () async throws -> Void) {
+        answers[action] = .sending
+        perform { [self] in
+            do {
+                try await operation()
+                answers[action] = .sent
+            } catch {
+                answers[action] = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Progress of an action of a message, or `nil` if it was not used.
+    ///
+    /// - Parameters:
+    ///   - id: Identifier of the message
+    ///   - index: Position of the action, or `nil` for the question
+    public func answerStatus(_ id: String, index: Int? = nil) -> AnswerStatus? {
+        answers[ActionID(message: id, index: index)]
     }
 }

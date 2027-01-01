@@ -76,9 +76,7 @@ ios/install.sh
 ```
 
 Run it on the Mac itself, because the keychain is locked over SSH. In the app, enter the address of the
-server as in its `base-url`, which has to be in lowercase, and without the usual port `:443`. If
-you delete messages on another device many times within an hour, it can take a few minutes until their
-notifications are gone, because Apple limits this.
+server as in its `base-url`, which has to be in lowercase, and without the usual port `:443`.
 
 Buttons and pictures of messages need an `https://` address. In your home network, `http://` also works
 with an IP address such as `192.168.1.5`, or a name that ends in `.local`.
@@ -103,6 +101,11 @@ taken off the screen, or the app is opened.
 
 To set quiet hours on the iPhone, tap a topic in the settings. Its messages are not hidden there,
 because an app cannot hide notifications: they arrive without a sound, and do not light up the screen.
+
+A message can ask a question, if the server has
+[our additions to ntfy](https://github.com/uintptr/ntfy/blob/sysntfy/SYSNTFY.md#questions). Pick an
+answer or type one, on the Mac, in the iPhone app, or in the notification on the iPhone. The first
+answer counts, and then all your devices show it. The Linux app cannot answer questions yet.
 
 The trash can deletes a notification from this computer, and asks the server to delete it from your
 other devices: other computers with sysntfy, and the ntfy apps for Android and the web. The one for

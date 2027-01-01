@@ -27,12 +27,13 @@ final class NotificationService: UNNotificationServiceExtension {
         let notificationID = topic?.isEnabled == true ? id : nil
         let notification = PendingNotification(
             request.content, topic: topic?.name,
-            problem: configuration != nil && topic == nil ? problem : nil,
+            problem: configuration != nil && topic == nil && !payload.isOnlyRemoval ? problem : nil,
             isQuiet: silence?.isQuiet(payload) ?? false,
             count: {
                 let badge = AppGroup.badge
                 let count = badge?.receive(payload, notificationID: notificationID)
-                return (count, badge?.isDone(payload, notificationID: notificationID) == true)
+                let isDone = badge?.isDone(payload, notificationID: notificationID) == true
+                return (count, isDone || payload.isOnlyRemoval)
             },
             show: show)
         self.notification = notification
@@ -47,10 +48,18 @@ final class NotificationService: UNNotificationServiceExtension {
             } catch {
                 Self.logger.error("no message: \(error.localizedDescription)")
             }
+            var category: String?
+            if let question = message?.question, question.isOpen(at: .now) {
+                category = await QuestionCategories.add(question)
+            }
+            if payload.isOnlyRemoval {
+                // If iOS stopped the extension too early, there is still an older one.
+                await UNUserNotificationCenter.current().remove([id])
+            }
             // iOS may stop the extension as soon as the notification is shown.
             let (count, isDone) = (payload.removals.count, await isRemoved)
             Self.logger.info("removed \(count) notifications: \(isDone)")
-            if notification.finish(with: message) {
+            if notification.finish(with: message, category: category) {
                 // The extension cannot hold a notification back, only take it away afterwards. If
                 // iOS stops it before that, the notification stays, but without a sound.
                 await UNUserNotificationCenter.current().removeOnceShown(id)
@@ -109,9 +118,13 @@ private final class PendingNotification: Sendable {
 
     /// Show the message, or else what is known without it.
     ///
-    /// - Returns: Whether it came too late, because the message was already read or deleted
+    /// - Parameters:
+    ///   - message: The message
+    ///   - category: Decides which buttons the notification has
+    /// - Returns: Whether it has to go away again. Its message was already read or deleted, or it
+    ///   is not about a message
     @discardableResult
-    func finish(with message: Message?) -> Bool {
+    func finish(with message: Message?, category: String? = nil) -> Bool {
         let state = state.withLockUnchecked { state in
             defer { state = nil }
             return state
@@ -121,6 +134,7 @@ private final class PendingNotification: Sendable {
             let (emoji, title) = message.heading
             state.content.title = [emoji, title].compactMap(\.self).joined(separator: " ")
             state.content.body = message.text
+            state.content.categoryIdentifier = category ?? ""
             state.content.userInfo[NotificationKey.link] = message.link?.absoluteString
         }
         // Only now, because another notification may have been faster.

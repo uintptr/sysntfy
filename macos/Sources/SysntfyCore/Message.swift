@@ -10,7 +10,8 @@ enum StreamLine: Equatable {
     /// A message was deleted on another device, or on this one. This has an identifier and a time
     /// of its own, but the topic and the sequence of that message.
     case deletion(Message)
-    /// A message was marked as read on another device. This has the same fields as a deletion.
+    /// A message was marked as read on another device, or its question was answered. This has the
+    /// same fields as a deletion, and ``Message/answer``.
     case reading(Message)
     /// An event that this app does not know about.
     case other
@@ -67,6 +68,9 @@ public enum Action: Equatable, Sendable {
     case view(label: String, url: String)
     case http(HTTPAction)
     case copy(label: String, value: String)
+    case question(Question)
+    /// Not a button, but the answer to the question.
+    case answer(Answer)
     /// An action that has no meaning on a computer, such as an Android broadcast.
     case unsupported
 }
@@ -219,7 +223,7 @@ extension Message {
             case .copy(let label, let value): .copy(label: label, text: value)
             case .http(let action):
                 request(at: index) == nil ? nil : .send(label: action.label, index: index)
-            case .unsupported: nil
+            case .question, .answer, .unsupported: nil
             }
         }
         return (links + answers).compactMap(\.self)
@@ -278,6 +282,8 @@ extension Action: Codable {
         case "view": self = .view(label: try text(.label), url: try text(.url))
         case "http": self = .http(try HTTPAction(from: decoder))
         case "copy": self = .copy(label: try text(.label), value: try text(.value))
+        case "question": self = .question(try Question(from: decoder))
+        case "answer": self = .answer(try Answer(from: decoder))
         default: self = .unsupported
         }
     }
@@ -296,6 +302,12 @@ extension Action: Codable {
             try fields.encode("copy", forKey: .action)
             try fields.encode(label, forKey: .label)
             try fields.encode(value, forKey: .value)
+        case .question(let question):
+            try fields.encode("question", forKey: .action)
+            try question.encode(to: encoder)
+        case .answer(let answer):
+            try fields.encode("answer", forKey: .action)
+            try answer.encode(to: encoder)
         case .unsupported:
             try fields.encode("unsupported", forKey: .action)
         }

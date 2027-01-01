@@ -111,7 +111,7 @@ private func reply(_ status: String, _ body: String = "") -> String {
             "aps": ["content-available": 1], "ntfy": ["remove": ["a": 5]],
         ])
         #expect(removal.removals == [Removal(notificationID: "a", time: 5)])
-        #expect(removal.messageID == nil)
+        #expect(removal.messageID == nil && removal.isOnlyRemoval)
         #expect(PushPayload(["ntfy": ["message_id": "m1", "time": 7]]).time == 7)
 
         for content in [[:], ["ntfy": "text"], ["ntfy": ["remove": 1]]] as [[String: Any]] {

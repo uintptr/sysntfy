@@ -60,6 +60,10 @@ public struct PushPayload: Equatable, Sendable {
     public let messageID: String?
     /// Publication time of that message, in seconds since 1970, or 0 if it is unknown.
     public let time: Int
+    /// Whether the notification only says that others have to go away. iOS shows it anyway, so the
+    /// extension has to take it away too. The silent ones, which Apple made for this, often arrive
+    /// many minutes late.
+    public var isOnlyRemoval: Bool { messageID == nil && !removals.isEmpty }
     let topicHash: String?
     /// Whether the message has a high or urgent priority. This is known without the message.
     let isUrgent: Bool

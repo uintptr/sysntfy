@@ -38,6 +38,14 @@ func withDirectory<Result>(
     return try await test(directory)
 }
 
+/// Wait until something that happens in the background is done.
+@MainActor
+func eventually(_ condition: () -> Bool) async throws {
+    while !condition() {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
 /// A web server on this computer that gives every request the same reply.
 final class LocalServer: Sendable {
     enum AfterReply {

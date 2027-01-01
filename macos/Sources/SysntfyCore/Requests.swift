@@ -4,12 +4,15 @@ import Foundation
 enum ServerError: LocalizedError {
     case denied
     case status(Int)
+    case redirected
     case closed
 
     var errorDescription: String? {
         switch self {
         case .denied: "Access denied: check the token."
         case .status(let code): "The server answered with error \(code)."
+        case .redirected:
+            "The server has another address now. Enter that one in the settings."
         case .closed: "The server closed the connection."
         }
     }
@@ -19,9 +22,21 @@ enum ServerError: LocalizedError {
         guard let response = response as? HTTPURLResponse else { return }
         switch response.statusCode {
         case 200..<300: return
+        case 300..<400: throw redirected
         case 401, 403: throw denied
         case let code: throw status(code)
         }
+    }
+}
+
+/// Does not follow a redirect of a POST. It would become a GET, as in a browser, and get an answer
+/// that is about something else.
+final class PostsAreNotRedirected: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest
+    ) async -> URLRequest? {
+        task.originalRequest?.httpMethod == "POST" ? nil : request
     }
 }
 
@@ -76,8 +91,12 @@ extension URLRequest {
     private static let session = URLSession.ephemeral(silence: 20, total: 20)
 
     /// Send the request, and throw an error unless the server accepts it.
-    func send() async throws {
-        let (_, response) = try await Self.session.data(for: self)
+    ///
+    /// - Parameter delegate: Can decide what to do with redirects, which are followed otherwise
+    @discardableResult
+    func send(delegate: (any URLSessionTaskDelegate)? = nil) async throws -> Data {
+        let (data, response) = try await Self.session.data(for: self, delegate: delegate)
         try ServerError.check(response)
+        return data
     }
 }

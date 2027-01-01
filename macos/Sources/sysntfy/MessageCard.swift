@@ -29,6 +29,7 @@ struct MessageCard: View {
                     WebImage(images: session.images, url: url, maxHeight: 240) {}
                         .clipShape(.rect(cornerRadius: 8))
                 }
+                QuestionView(session: session, message: message)
                 if !message.buttons.isEmpty {
                     buttons
                 }

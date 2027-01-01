@@ -264,10 +264,56 @@ final class Store {
     /// - Returns: Whether that was new
     func apply(reading: Message) throws -> Bool {
         try once(reading) {
-            try run(
-                "UPDATE messages SET read = 1 WHERE \(Self.isUpdate)",
-                [.text(reading.topic), .text(reading.sequence)])
+            let message: [Value] = [.text(reading.topic), .text(reading.sequence)]
+            try run("UPDATE messages SET read = 1 WHERE \(Self.isUpdate)", message)
+            // Events arrive in order, and only the last update can be answered.
+            let last = try run(
+                """
+                SELECT id FROM messages WHERE \(Self.isUpdate) ORDER BY sequence DESC LIMIT 1
+                """, message
+            ) { $0.text(0) }
+            if let answer = reading.answer, let id = last.first {
+                try save(answer, to: id)
+            }
         }
+    }
+
+    /// Mark a message and its older updates as read, and keep the answer to its question.
+    ///
+    /// This is for the reply to an answer from here, which can be faster or slower than the
+    /// connection. So the message may not be here yet, or there is already a newer update, which
+    /// stays unread. And the event is not remembered, because after it, ``latestID()`` would skip
+    /// what the connection has not delivered yet.
+    ///
+    /// - Parameters:
+    ///   - id: Identifier of the message that was answered
+    ///   - event: What the server told everyone about it
+    func apply(answerTo id: String, _ event: Message) throws {
+        try run(
+            """
+            UPDATE messages SET read = 1 WHERE \(Self.isUpdate)
+            AND sequence <= ifnull((SELECT sequence FROM messages WHERE id = ?), sequence)
+            """, [.text(event.topic), .text(event.sequence), .text(id)])
+        if let answer = event.answer {
+            try save(answer, to: id)
+        }
+    }
+
+    /// Add an answer to a message, if it has a question without one.
+    private func save(_ answer: Answer, to id: String) throws {
+        func has(_ action: String) -> String {
+            """
+            EXISTS (SELECT 1 FROM json_each(body, '$.actions')
+                WHERE json_extract(value, '$.action') = '\(action)')
+            """
+        }
+        let action = String(
+            decoding: try JSONEncoder().encode(Action.answer(answer)), as: UTF8.self)
+        try run(
+            """
+            UPDATE messages SET body = json_insert(body, '$.actions[#]', json(?)) WHERE id = ?
+            AND CASE WHEN body != '' THEN \(has("question")) AND NOT \(has("answer")) END
+            """, [.text(action), .text(id)])
     }
 
     /// Count the unread messages, except the ones that quiet hours hide.

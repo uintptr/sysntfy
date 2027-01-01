@@ -17,14 +17,6 @@ extension Session {
     }
 }
 
-/// Wait until something that happens in the background is done.
-@MainActor
-private func eventually(_ condition: () -> Bool) async throws {
-    while !condition() {
-        try await Task.sleep(for: .milliseconds(5))
-    }
-}
-
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct SessionTests {
     @Test func messagesAreCountedAtOnceAndListedWhileTheHistoryIsLoaded() async throws {

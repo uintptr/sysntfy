@@ -5,8 +5,8 @@ import UserNotifications
 
 /// What iOS tells the app about notifications.
 ///
-/// iOS also starts the app in the background for this. Nothing is on the screen then, and the app
-/// does not connect to the server.
+/// iOS also starts the app in the background, when the user answers a question in a notification.
+/// Nothing is on the screen then, and the app only sends the answer.
 @MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate {
     let model = AppModel()
@@ -35,20 +35,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         Self.logger.error("no device token: \(error.localizedDescription)")
         model.pushFailure = error.localizedDescription
     }
-
-    /// A silent notification, which says that messages were deleted.
-    func application(
-        _ application: UIApplication, didReceiveRemoteNotification content: [AnyHashable: Any]
-    ) async -> UIBackgroundFetchResult {
-        let payload = PushPayload(content)
-        let removals = payload.removals
-        let isRemoved = await UNUserNotificationCenter.current().remove(removals)
-        if let count = AppGroup.badge?.receive(payload) {
-            try? await UNUserNotificationCenter.current().setBadgeCount(count)
-        }
-        Self.logger.info("removed \(removals.count) notifications silently: \(isRemoved)")
-        return isRemoved ? .newData : .failed
-    }
 }
 
 // `@preconcurrency`: iOS calls these on the main thread, but does not declare that. Swift checks it
@@ -61,23 +47,60 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
         withCompletionHandler show: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let content = notification.request.content
-        let id = PushPayload(content.userInfo).messageID
+        let payload = PushPayload(content.userInfo)
         let isQuiet = content.interruptionLevel == .passive
         Task {
-            let isListed = await model.receives(message: id)
+            if payload.isOnlyRemoval { return show([]) }
+            // One from ``showAgain(_:because:)``, which the list does not replace.
+            let isOurs = !(notification.request.trigger is UNPushNotificationTrigger)
+            if isOurs { return show([.banner, .list, .sound]) }
+            let isListed = await model.receives(message: payload.messageID)
             show(isListed ? [] : isQuiet ? [.list] : [.banner, .list, .sound])
         }
     }
 
-    /// The user tapped on a notification.
+    /// The user tapped on a notification, or on one of its buttons.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
         withCompletionHandler done: @escaping () -> Void
     ) {
-        let content = response.notification.request.content.userInfo
-        model.open(
-            message: PushPayload(content).messageID,
-            link: (content[NotificationKey.link] as? String).flatMap { URL(string: $0) })
-        done()
+        let request = response.notification.request
+        let payload = PushPayload(request.content.userInfo)
+        // iOS opens the app, and the question is in the list.
+        if response.opensQuestion { return done() }
+        guard let answer = Answer(response) else {
+            let link = request.content.userInfo[NotificationKey.link] as? String
+            model.open(message: payload.messageID, link: link.flatMap { URL(string: $0) })
+            return done()
+        }
+        Task {
+            if let error = await model.answer(payload, with: answer) {
+                // Somebody else may have answered while this was trying, or the time was over.
+                let isDone = AppGroup.badge?.isDone(payload, notificationID: request.identifier)
+                await showAgain(
+                    request, because: error.canRetry && isDone == true ? .closed : error)
+            }
+            // iOS may stop the app after this.
+            done()
+        }
+    }
+
+    /// iOS took the notification away when the user answered. If the answer did not count, show it
+    /// again with the reason, and with the buttons if trying once more can help.
+    private func showAgain(_ request: UNNotificationRequest, because error: AnswerError) async {
+        guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
+            return
+        }
+        content.subtitle = error.localizedDescription
+        // The number is from when the message arrived.
+        content.badge = nil
+        var identifier = request.identifier
+        if !error.canRetry {
+            content.categoryIdentifier = ""
+            // The server is about to take the notification of the question away.
+            identifier = NotificationID.closed
+        }
+        try? await UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
     }
 }

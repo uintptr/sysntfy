@@ -16,10 +16,5 @@
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
     <string>sysntfy gets messages and pictures from your home network, and sends your answers there.</string>
-    <!-- For silent notifications, which say that messages were deleted. -->
-    <key>UIBackgroundModes</key>
-    <array>
-        <string>remote-notification</string>
-    </array>
 </dict>
 </plist>

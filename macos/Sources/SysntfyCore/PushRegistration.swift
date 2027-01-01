@@ -226,7 +226,8 @@ public final class PushRegistration {
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.authorize(with: token)
-        let (data, response) = try await Self.session.data(for: request)
+        let (data, response) = try await Self.session.data(
+            for: request, delegate: PostsAreNotRedirected())
         try ServerError.check(response)
         return data
     }

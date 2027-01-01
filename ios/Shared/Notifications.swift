@@ -36,7 +36,11 @@ extension UNUserNotificationCenter {
         }
     }
 
-    private func remove(_ identifiers: [String]) async -> Bool {
+    /// Take notifications off the screen, and wait until they are gone, for up to two seconds.
+    ///
+    /// - Returns: Whether they are all gone
+    @discardableResult
+    func remove(_ identifiers: [String]) async -> Bool {
         removeDeliveredNotifications(withIdentifiers: identifiers)
         return await wait { times in identifiers.allSatisfy { times[$0] == nil } }
     }
@@ -55,4 +59,12 @@ extension UNUserNotificationCenter {
 enum NotificationKey {
     /// Address that a tap opens.
     static let link = "link"
+}
+
+/// Identifiers of notifications that are not about a new message. A new one replaces the last one.
+enum NotificationID {
+    /// From the server, to say which others have to go away.
+    static let removals = "removals"
+    /// From the app, to say that a question could not be answered anymore.
+    static let closed = "closed"
 }

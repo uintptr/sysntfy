@@ -37,6 +37,7 @@ struct MessageRow: View {
                     WebImage(images: session.images, url: url, maxHeight: 240) {}
                         .clipShape(.rect(cornerRadius: 8))
                 }
+                QuestionView(session: session, message: message)
                 ForEach(Array(message.buttons.enumerated()), id: \.offset) { _, button in
                     view(of: button)
                 }
