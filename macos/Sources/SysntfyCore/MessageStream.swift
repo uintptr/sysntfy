@@ -3,14 +3,18 @@ import OSLog
 
 /// What the connection reports to the session.
 enum StreamEvent: Equatable, Sendable {
-    /// The server is reachable. Repeated on every sign of life.
+    /// The server is reachable.
     case online
+    /// It still is, and everything from before this moment has arrived. Repeated every minute or so.
+    case caughtUp
     /// The connection failed; it is retried automatically.
     case offline(String)
     /// A message arrived.
     case message(Message)
     /// A message was deleted, as described by ``StreamLine/deletion(_:)``.
     case deletion(Message)
+    /// A message was read, as described by ``StreamLine/reading(_:)``.
+    case reading(Message)
 }
 
 /// A subscription to the topics of a server.
@@ -70,13 +74,17 @@ struct MessageStream: Equatable, Sendable {
                 report(.online)
                 for try await line in bytes.lines {
                     switch Self.parse(line) {
-                    case .alive: report(.online)
+                    case .open: report(.online)
+                    case .keepalive: report(.caughtUp)
                     case .message(let message):
                         last = message.id
                         report(.message(message))
                     case .deletion(let deletion):
                         last = deletion.id
                         report(.deletion(deletion))
+                    case .reading(let reading):
+                        last = reading.id
+                        report(.reading(reading))
                     case .other: break
                     }
                 }

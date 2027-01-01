@@ -1,0 +1,81 @@
+import SwiftUI
+import SysntfyCore
+
+/// The main screen: all messages, newest first.
+struct HistoryView: View {
+    let model: AppModel
+    let session: Session
+    @State private var showsSettings = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(problems, id: \.self) { problem in
+                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                }
+                ForEach(session.messages) { stored in
+                    MessageRow(session: session, stored: stored)
+                        .swipeActions {
+                            Button("Delete", systemImage: "trash", role: .destructive) {
+                                session.delete(stored.id)
+                            }
+                        }
+                }
+                if session.hasOlder {
+                    Button("Show Older Messages", action: session.loadOlder)
+                }
+            }
+            .listStyle(.plain)
+            .overlay {
+                if session.messages.isEmpty { empty }
+            }
+            .navigationTitle("Notifications")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(
+                        "Mark All as Read", systemImage: "checkmark.circle",
+                        action: session.markAllRead
+                    )
+                    .disabled(session.unread.count == 0)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Settings", systemImage: "gearshape") { showsSettings = true }
+                }
+            }
+        }
+        .sheet(isPresented: $showsSettings) { SettingsView(model: model, session: session) }
+        .onChange(of: session.configuration, model.update)
+        // If the server could not be told about this phone, it may work now.
+        .onChange(of: session.status) {
+            if session.status == .online { model.update() }
+        }
+    }
+
+    private var problems: [String] {
+        var problems: [String] = []
+        if case .offline(let reason) = session.status {
+            problems.append("Offline. \(reason)")
+        }
+        if let reason = session.failedDeletion {
+            problems.append("Deleted on this iPhone only. \(reason)")
+        }
+        return problems
+    }
+
+    @ViewBuilder private var empty: some View {
+        if session.status == .noTopics {
+            ContentUnavailableView {
+                Label("No Topics Yet", systemImage: "bell")
+            } description: {
+                Text("Add your server, and the topics you want to follow, in the settings.")
+            } actions: {
+                Button("Open Settings") { showsSettings = true }.buttonStyle(.borderedProminent)
+            }
+        } else {
+            ContentUnavailableView(
+                "No Notifications", systemImage: "bell",
+                description: Text(
+                    "New messages show up here, and stay for \(Session.historyDays) days."))
+        }
+    }
+}

@@ -1,10 +1,16 @@
 import SwiftUI
 
 /// The picture of a topic, in a color that it always has: an emoji, or else its first letter.
-struct TopicTile: View {
-    let topic: String
-    var emoji: String?
-    var size: CGFloat = 32
+public struct TopicTile: View {
+    private let topic: String
+    private let emoji: String?
+    private let size: CGFloat
+
+    public init(topic: String, emoji: String? = nil, size: CGFloat = 32) {
+        self.topic = topic
+        self.emoji = emoji
+        self.size = size
+    }
 
     private static let colors: [Color] = [
         .blue, .purple, .orange, .teal, .pink, .green, .indigo, .brown,
@@ -16,7 +22,7 @@ struct TopicTile: View {
         return Self.colors[Int(sum % UInt(Self.colors.count))]
     }
 
-    var body: some View {
+    public var body: some View {
         ZStack {
             let shape = RoundedRectangle(cornerRadius: size / 4, style: .continuous)
             if let emoji {

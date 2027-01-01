@@ -57,6 +57,32 @@ Notarizing takes a few minutes. To skip both steps, for example while you work o
 SYSNTFY_SIGN_IDENTITY=- macos/install.sh
 ```
 
+### iPhone
+
+The app in `ios/` shows notifications, and takes them off the screen when their messages are deleted
+on another device. Apple delivers them, but does not get their text: the phone fetches that from your
+server. This needs:
+
+- a server with [our additions to ntfy](https://github.com/uintptr/ntfy/blob/sysntfy/SYSNTFY.md),
+- a paid Apple developer account, which Xcode is signed in to,
+- a bundle ID of your own, in `APP_BUNDLE_ID` in `ios/Config/Base.xcconfig`, and your team ID in a new
+  file `ios/Local.xcconfig`, as `DEVELOPMENT_TEAM = ...`,
+- an iPhone with iOS 17 or newer, in Developer Mode, connected with a cable.
+
+Then this builds the app, and installs it on the phone:
+
+```sh
+ios/install.sh
+```
+
+Run it on the Mac itself, because the keychain is locked over SSH. In the app, enter the address of the
+server as in its `base-url`, which has to be in lowercase, and without the usual port `:443`. If
+you delete messages on another device many times within an hour, it can take a few minutes until their
+notifications are gone, because Apple limits this.
+
+Buttons and pictures of messages need an `https://` address. In your home network, `http://` also works
+with an IP address such as `192.168.1.5`, or a name that ends in `.local`.
+
 ## Use
 
 1. Start sysntfy.
@@ -71,10 +97,19 @@ is at the bottom of the settings.
 A topic can also have quiet hours: click the moon next to it, and choose the hours and days. Its new
 messages then stay hidden until the quiet hours end, unless their priority is high or urgent.
 
+On the iPhone, the red number on the app's icon counts the unread messages, also while the app is
+closed. Messages that were deleted on another device are no longer counted once their notification is
+taken off the screen, or the app is opened.
+
+To set quiet hours on the iPhone, tap a topic in the settings. Its messages are not hidden there,
+because an app cannot hide notifications: they arrive without a sound, and do not light up the screen.
+
 The trash can deletes a notification from this computer, and asks the server to delete it from your
 other devices: other computers with sysntfy, and the ntfy apps for Android and the web. The one for
 iPhone does not support this yet. A computer that is off deletes it later, as long as the server still
 has the request, which is 12 hours by default.
+
+A message that is marked as read in ntfy's web app also counts as read here.
 
 On macOS, the settings and notifications are stored in `~/Library/Application Support/sysntfy`.
 

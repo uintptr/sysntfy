@@ -54,6 +54,33 @@ private func png(_ width: Int, _ height: Int) throws -> Data {
         }
     }
 
+    @Test func lostConnectionIsNotHeldAgainstAnImage() async throws {
+        try await withDirectory { directory in
+            let loader = try ImageLoader(database: directory.appending(path: "history.db").path())
+            // The server hangs up in the middle of the file.
+            let server = try await LocalServer(
+                reply: "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhalf")
+            let missing = try await LocalServer(
+                reply: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+
+            for path in ["a", "b"] {
+                for server in [server, missing] {
+                    let image = try #require(URL(string: "\(server.address)/image"))
+                    #expect(await loader.image(at: image) == nil)
+                    // Marks the end of this round in the requests.
+                    let mark = try #require(URL(string: "\(server.address)/\(path)"))
+                    _ = try? await URLSession.ephemeral(silence: 5).data(from: mark)
+                }
+            }
+
+            let paths = { (request: String) in String(request.split(separator: " ")[1]) }
+            let retried = try await server.requests.first(4).map(paths)
+            #expect(retried == ["/image", "/a", "/image", "/b"])
+            let remembered = try await missing.requests.first(3).map(paths)
+            #expect(remembered == ["/image", "/a", "/b"])
+        }
+    }
+
     @Test func downloadedImageIsCached() async throws {
         try await withDirectory { directory in
             let database = directory.appending(path: "history.db").path()

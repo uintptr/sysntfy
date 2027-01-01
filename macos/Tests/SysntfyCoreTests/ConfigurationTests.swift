@@ -18,6 +18,52 @@ import Testing
         #expect(throws: ConfigurationError.invalidServer) { try configuration(server: server) }
     }
 
+    /// The iPhone recognizes notifications by a hash of the address.
+    @Test(arguments: [
+        ("HTTPS://Ntfy.Example/", "https://ntfy.example"),
+        ("https://ntfy.example:443", "https://ntfy.example"),
+        ("http://ntfy.example:80/Path", "http://ntfy.example/Path"),
+        ("http://10.0.0.1:8080", "http://10.0.0.1:8080"),
+        ("https://[fe80::1]:443", "https://[fe80::1]"),
+    ])
+    func addressIsAlwaysWrittenTheSameWay(typed: String, saved: String) throws {
+        #expect(try configuration(server: typed).server == saved)
+    }
+
+    @Test func iPhoneOnlyAcceptsAndSuggestsEncryption() throws {
+        var configuration = Configuration()
+        for address in ["http://ntfy.example", "ntfy.example"] {
+            #expect(throws: ConfigurationError.insecureServer) {
+                try configuration.setServer(address, allowsHTTP: false)
+            }
+        }
+        try configuration.setServer("https://ntfy.example", allowsHTTP: false)
+        #expect(configuration.server == "https://ntfy.example")
+    }
+
+    @Test(arguments: [
+        ("https://a.example/ntfy", "tk_secret"), ("http://a.example", "tk_secret"),
+        ("https://b.example", ""), ("https://a.example.evil.example", ""),
+    ])
+    func tokenIsOnlyKeptForTheSameComputer(server: String, token: String) throws {
+        var configuration = try configuration(server: "https://a.example", token: "tk_secret")
+
+        try configuration.setServer(server)
+
+        #expect(configuration.tokenText == token)
+    }
+
+    /// Older versions saved the address as it was typed.
+    @Test func tokenIsKeptIfTheSavedAddressHasCapitalLetters() throws {
+        let saved = #"{"server":"https://Ntfy.Example","token":"tk_secret","topics":[]}"#
+        var configuration = try JSONDecoder().decode(Configuration.self, from: Data(saved.utf8))
+
+        try configuration.setServer(configuration.server)
+
+        #expect(configuration.server == "https://ntfy.example")
+        #expect(configuration.tokenText == "tk_secret")
+    }
+
     @Test(arguments: ["a/b", "café", String(repeating: "x", count: 65)])
     func badTopicIsRefusedAndNothingIsAdded(topic: String) {
         var configuration = Configuration()

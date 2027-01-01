@@ -2,12 +2,16 @@ import Foundation
 
 /// One line of the JSON stream that an ntfy server sends.
 enum StreamLine: Equatable {
-    /// The subscription is established, or the server gave a sign of life.
-    case alive
+    /// The subscription is established. The messages that were missed come next.
+    case open
+    /// A sign of life from the server. Everything that was missed is here by then.
+    case keepalive
     case message(Message)
     /// A message was deleted on another device, or on this one. This has an identifier and a time
     /// of its own, but the topic and the sequence of that message.
     case deletion(Message)
+    /// A message was marked as read on another device. This has the same fields as a deletion.
+    case reading(Message)
     /// An event that this app does not know about.
     case other
 }
@@ -20,9 +24,11 @@ extension StreamLine: Decodable {
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         switch try fields.decode(String.self, forKey: .event) {
-        case "open", "keepalive": self = .alive
+        case "open": self = .open
+        case "keepalive": self = .keepalive
         case "message": self = .message(try Message(from: decoder))
         case "message_delete": self = .deletion(try Message(from: decoder))
+        case "message_clear": self = .reading(try Message(from: decoder))
         default: self = .other
         }
     }
@@ -106,6 +112,25 @@ func webURL(_ text: String) -> URL? {
     return url
 }
 
+/// Turn the link of a message into an address, if it is a web page or opens an email.
+///
+/// The addresses of emails are only for the iPhone: a notification about an email can open it in
+/// Apple's or Google's mail app there.
+func linkURL(_ text: String, mailSchemes: Set<String> = mailSchemes) -> URL? {
+    if let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+        mailSchemes.contains(scheme)
+    {
+        return url
+    }
+    return webURL(text)
+}
+
+#if os(iOS)
+    private let mailSchemes: Set = ["message", "googlegmail"]
+#else
+    private let mailSchemes: Set<String> = []
+#endif
+
 extension Message {
     /// Lowest priority that is highlighted as urgent.
     static let urgentPriority = 4
@@ -174,13 +199,18 @@ extension Message {
         return action
     }
 
+    /// What a tap on the notification opens, if the message has a link.
+    public var link: URL? {
+        click.flatMap { linkURL($0) }
+    }
+
     /// The buttons to show, without unsafe links and actions that only work on a phone.
     public var buttons: [MessageButton] {
         func open(_ label: String, _ url: String) -> MessageButton? {
             webURL(url).map { .open(label: label, url: $0) }
         }
         let links = [
-            click.flatMap { open("Open Link", $0) },
+            link.map { .open(label: "Open Link", url: $0) },
             attachment.flatMap { open($0.name, $0.url) },
         ]
         let answers = actions.enumerated().map { index, action -> MessageButton? in

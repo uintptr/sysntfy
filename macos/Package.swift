@@ -4,10 +4,16 @@ import PackageDescription
 
 let package = Package(
     name: "sysntfy",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
+    // What the Xcode project of the iPhone app in `ios/` can use.
+    products: [
+        .library(name: "SysntfyCore", targets: ["SysntfyCore"]),
+        .library(name: "SysntfyViews", targets: ["SysntfyViews"]),
+    ],
     targets: [
         .target(name: "SysntfyCore"),
-        .executableTarget(name: "sysntfy", dependencies: ["SysntfyCore"]),
-        .testTarget(name: "SysntfyCoreTests", dependencies: ["SysntfyCore"]),
+        .target(name: "SysntfyViews", dependencies: ["SysntfyCore"]),
+        .executableTarget(name: "sysntfy", dependencies: ["SysntfyCore", "SysntfyViews"]),
+        .testTarget(name: "SysntfyCoreTests", dependencies: ["SysntfyCore", "SysntfyViews"]),
     ]
 )

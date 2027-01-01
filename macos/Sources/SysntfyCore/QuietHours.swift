@@ -57,6 +57,11 @@ public struct QuietHours: Equatable, Sendable, Codable {
     }
 }
 
+extension QuietHours {
+    /// The default ones, which are not in use.
+    public static let off = QuietHours()
+}
+
 /// Quiet hours that are in progress.
 public struct QuietPeriod: Equatable, Sendable {
     /// Messages from before this time are not hidden.

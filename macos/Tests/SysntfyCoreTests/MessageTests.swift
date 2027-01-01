@@ -62,7 +62,7 @@ private let headings: [(title: String?, tags: [String], emoji: String?, expected
     }
 
     @Test(arguments: [
-        ("open", StreamLine.alive), ("keepalive", .alive), ("message_clear", .other),
+        ("open", StreamLine.open), ("keepalive", .keepalive), ("poll_request", .other),
     ])
     func controlEventsAreParsed(name: String, expected: StreamLine) throws {
         #expect(try parse(#"{"id":"a","time":5,"event":"\#(name)","topic":"t"}"#) == expected)
@@ -73,6 +73,9 @@ private let headings: [(title: String?, tags: [String], emoji: String?, expected
 
         let deletion = Message(id: "d", sequenceID: "a", time: 5, topic: "t")
         #expect(try parse(line) == .deletion(deletion))
+        #expect(
+            try parse(line.replacing("message_delete", with: "message_clear"))
+                == .reading(deletion))
     }
 
     @Test(arguments: headings)
@@ -154,6 +157,16 @@ private let headings: [(title: String?, tags: [String], emoji: String?, expected
 
         #expect((message.pictureURL != nil) == isPicture)
         #expect((message.iconURL != nil) == isIcon)
+    }
+
+    @Test func linksCanAlsoOpenEmailsWhereThatIsAllowed() {
+        let schemes: Set = ["message", "googlegmail"]
+        for text in ["message://%3Cabc.1@mail.example%3E", "googlegmail:///cv=1/2"] {
+            #expect(linkURL(text, mailSchemes: schemes)?.absoluteString == text)
+            #expect(linkURL(text) == nil)
+        }
+        #expect(linkURL("https://example.com", mailSchemes: schemes) != nil)
+        #expect(linkURL("file:///etc/passwd", mailSchemes: schemes) == nil)
     }
 
     @Test func onlyWebAddressesAreAllowed() {

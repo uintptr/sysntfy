@@ -43,6 +43,10 @@ final class Store {
         );
         CREATE INDEX IF NOT EXISTS messages_by_time ON messages (time);
         CREATE INDEX IF NOT EXISTS unread_messages ON messages (priority) WHERE read = 0;
+        CREATE TABLE IF NOT EXISTS read_early (
+            id    TEXT    PRIMARY KEY,
+            saved INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS images (
             url   TEXT    PRIMARY KEY,
             saved INTEGER NOT NULL,
@@ -145,11 +149,15 @@ final class Store {
         try run(query, values) { _ in }
     }
 
-    /// Add a message as unread. A message that is already stored is left untouched.
+    /// Add a message as unread, unless ``markRead(id:at:)`` was faster. A message that is already
+    /// stored is left untouched.
     func insert(_ message: Message) throws {
         let body = String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
         try run(
-            "INSERT OR IGNORE INTO messages (id, time, priority, body) VALUES (?, ?, ?, ?)",
+            """
+            INSERT OR IGNORE INTO messages (id, time, priority, body, read)
+            VALUES (?1, ?2, ?3, ?4, EXISTS (SELECT 1 FROM read_early WHERE id = ?1))
+            """,
             [.text(message.id), .integer(message.time), .integer(message.priority), .text(body)])
     }
 
@@ -163,8 +171,20 @@ final class Store {
     }
 
     /// Mark one message as read.
-    func markRead(id: String) throws {
-        try run("UPDATE messages SET read = 1 WHERE id = ?", [.text(id)])
+    ///
+    /// If it is not here yet, this is remembered: a tap on a notification opens the app, which only
+    /// then gets the message. If the message has a link, that is even later, because the tap goes
+    /// to another app. The time decides when this is forgotten.
+    func markRead(id: String, at time: Int) throws {
+        let changed = try run("UPDATE messages SET read = 1 WHERE id = ? RETURNING id", [.text(id)])
+        {
+            $0.text(0)
+        }
+        if changed.isEmpty {
+            try run(
+                "INSERT OR REPLACE INTO read_early (id, saved) VALUES (?, ?)",
+                [.text(id), .integer(time)])
+        }
     }
 
     /// Condition for the messages that quiet hours do not hide, with ``values(for:)``.
@@ -184,38 +204,70 @@ final class Store {
     }
 
     /// Mark every message as read, except the ones that quiet hours hide.
-    func markAllRead(during quiet: [String: QuietPeriod] = [:]) throws {
-        try run(
-            "UPDATE messages SET read = 1 WHERE read = 0 AND \(Self.isVisible)", values(for: quiet))
+    ///
+    /// - Returns: The messages that were unread
+    func markAllRead(during quiet: [String: QuietPeriod] = [:]) throws -> [Message] {
+        let decoder = JSONDecoder()
+        return try run(
+            "UPDATE messages SET read = 1 WHERE read = 0 AND \(Self.isVisible) RETURNING body",
+            values(for: quiet)
+        ) {
+            try decoder.decode(Message.self, from: $0.data(0))
+        }
     }
 
-    /// Delete a message and its other updates, which have the same topic and sequence.
+    /// Condition for a message and its other updates, which have the same topic and sequence.
+    ///
+    /// As in `isVisible`, `CASE` keeps SQLite away from the empty body of deleted messages.
+    private static let isUpdate = """
+        CASE WHEN body != '' THEN
+            json_extract(body, '$.topic') = ? AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
+        END
+        """
+
+    /// Delete a message and its other updates.
     ///
     /// Their content is erased, but empty rows stay until ``prune(before:)`` removes them. The rows
     /// stop the server from delivering the messages again, and keep ``latestID()`` right.
     func delete(_ message: Message) throws {
-        // As in `isVisible`, `CASE` keeps SQLite away from the empty body of deleted messages.
         try run(
-            """
-            UPDATE messages SET read = 1, body = '' WHERE CASE WHEN body != '' THEN
-                json_extract(body, '$.topic') = ?
-                AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
-            END
-            """, [.text(message.topic), .text(message.sequence)])
+            "UPDATE messages SET read = 1, body = '' WHERE \(Self.isUpdate)",
+            [.text(message.topic), .text(message.sequence)])
     }
 
-    /// Delete a message because the server says so.
+    /// Do what the server says about a message, unless that is already done.
     ///
-    /// After a reconnection, the server can repeat a deletion that is already done. By then, there
-    /// may be a new message with the same sequence, which has to stay. So the deletion is
-    /// remembered like a discarded message, and only done once.
-    func apply(deletion: Message) throws {
-        let done = try run("SELECT id FROM messages WHERE id = ?", [.text(deletion.id)]) {
+    /// After a reconnection, the server can repeat itself. By then, there may be a new message with
+    /// the same sequence, which has to stay as it is. So the event is remembered like a discarded
+    /// message.
+    ///
+    /// - Returns: Whether it was new
+    private func once(_ event: Message, _ change: () throws -> Void) throws -> Bool {
+        let done = try run("SELECT id FROM messages WHERE id = ?", [.text(event.id)]) {
             $0.text(0)
         }
-        guard done.isEmpty else { return }
-        try delete(deletion)
-        try discard(deletion)
+        guard done.isEmpty else { return false }
+        try change()
+        try discard(event)
+        return true
+    }
+
+    /// Delete a message, and its other updates, because the server says so.
+    ///
+    /// - Returns: Whether that was new
+    func apply(deletion: Message) throws -> Bool {
+        try once(deletion) { try delete(deletion) }
+    }
+
+    /// Mark a message, and its other updates, as read because the server says so.
+    ///
+    /// - Returns: Whether that was new
+    func apply(reading: Message) throws -> Bool {
+        try once(reading) {
+            try run(
+                "UPDATE messages SET read = 1 WHERE \(Self.isUpdate)",
+                [.text(reading.topic), .text(reading.sequence)])
+        }
     }
 
     /// Count the unread messages, except the ones that quiet hours hide.
@@ -229,6 +281,37 @@ final class Store {
             Unread(count: $0.integer(0), isUrgent: $0.integer(1) >= Message.urgentPriority)
         }
         return summary.first ?? Unread()
+    }
+
+    /// Load all unread messages.
+    func unreadMessages() throws -> [Message] {
+        let decoder = JSONDecoder()
+        return try run("SELECT body FROM messages WHERE read = 0") {
+            try decoder.decode(Message.self, from: $0.data(0))
+        }
+    }
+
+    /// Find out which messages have not arrived yet, and were not read early either.
+    func missing(from ids: some Collection<String>) throws -> Set<String> {
+        let json = String(decoding: try JSONEncoder().encode(Array(ids)), as: UTF8.self)
+        let missing = try run(
+            """
+            SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM messages)
+            AND value NOT IN (SELECT id FROM read_early)
+            """, [.text(json)]
+        ) { $0.text(0) }
+        return Set(missing)
+    }
+
+    /// Find the messages from after a time that were read or deleted, also before they arrived.
+    func done(since time: Int) throws -> Set<String> {
+        let done = try run(
+            """
+            SELECT id FROM messages WHERE read = 1 AND time >= ?1
+            UNION SELECT id FROM read_early WHERE saved >= ?1
+            """, [.integer(time)]
+        ) { $0.text(0) }
+        return Set(done)
     }
 
     /// Load the newest messages, newest first, except the ones that quiet hours hide.
@@ -251,9 +334,10 @@ final class Store {
         try run("SELECT id FROM messages ORDER BY sequence DESC LIMIT 1") { $0.text(0) }.first
     }
 
-    /// Delete messages and cached images from before a time, in seconds since 1970.
+    /// Delete everything from before a time, in seconds since 1970.
     func prune(before cutoff: Int) throws {
         try run("DELETE FROM messages WHERE time < ?", [.integer(cutoff)])
+        try run("DELETE FROM read_early WHERE saved < ?", [.integer(cutoff)])
         try run("DELETE FROM images WHERE saved < ?", [.integer(cutoff)])
     }
 

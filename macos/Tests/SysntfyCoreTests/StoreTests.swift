@@ -22,10 +22,10 @@ extension Store {
         let store = try store(sample("a", priority: 3), sample("b", priority: 5))
         #expect(try store.unread() == Unread(count: 2, isUrgent: true))
 
-        try store.markRead(id: "b")
+        try store.markRead(id: "b", at: 0)
         #expect(try store.unread() == Unread(count: 1, isUrgent: false))
 
-        try store.markAllRead()
+        #expect(try store.markAllRead().map(\.id) == ["a"])
         #expect(try store.unread() == Unread())
     }
 
@@ -49,7 +49,8 @@ extension Store {
             try store.recent(limit: 10, during: quiet).map(\.id) == ["other", "urgent", "before"])
         #expect(try store.unread(during: quiet) == Unread(count: 3, isUrgent: true))
 
-        try store.markAllRead(during: quiet)
+        #expect(
+            try store.markAllRead(during: quiet).map(\.id) == ["before", "urgent", "other"])
         #expect(try store.unread(during: quiet) == Unread())
         #expect(try store.unread() == Unread(count: 2, isUrgent: false))
         #expect(try store.ids() == ["other-hidden", "other", "urgent", "hidden", "before"])
@@ -57,12 +58,25 @@ extension Store {
 
     @Test func redeliveredMessageStaysRead() throws {
         let store = try store(sample("a"))
-        try store.markRead(id: "a")
+        try store.markRead(id: "a", at: 0)
 
         try store.insert(sample("a"))
 
         #expect(try store.unread().count == 0)
         #expect(try store.ids() == ["a"])
+    }
+
+    @Test func messageThatWasReadBeforeItArrivedIsRememberedUntilItExpires() throws {
+        let store = try store()
+        try store.markRead(id: "old", at: 10)
+        try store.markRead(id: "new", at: 20)
+
+        try store.prune(before: 20)
+        for id in ["old", "new", "other"] {
+            try store.insert(sample(id, time: 20))
+        }
+
+        #expect(try store.recent(limit: 10).filter(\.isRead).map(\.id) == ["new"])
     }
 
     @Test func deletedMessageDoesNotComeBack() throws {
@@ -76,6 +90,39 @@ extension Store {
         #expect(try store.latestID() == "b")
     }
 
+    @Test func readingFromTheServerCoversAllUpdatesButOnlyOnce() throws {
+        func backup(_ id: String) -> Message {
+            var message = sample(id, time: 1)
+            message.sequenceID = "backup"
+            return message
+        }
+        let store = try Store(path: ":memory:")
+        for message in [sample("a", time: 1), backup("start"), backup("end")] {
+            try store.insert(message)
+        }
+
+        #expect(try store.apply(reading: backup("reading")))
+        #expect(try store.recent(limit: 10).map(\.isRead) == [true, true, false])
+        #expect(try store.latestID() == "reading")
+
+        try store.insert(backup("next"))
+        #expect(try !store.apply(reading: backup("reading")))
+        #expect(try store.unread().count == 2)
+    }
+
+    @Test func doneMessagesAreTheReadAndDeletedOnes() throws {
+        let store = try Store(path: ":memory:")
+        for (id, time) in [("old", 1), ("read", 5), ("deleted", 5), ("unread", 5)] {
+            try store.insert(sample(id, time: time))
+        }
+        try store.markRead(id: "old", at: 9)
+        try store.markRead(id: "read", at: 9)
+        try store.markRead(id: "tapped", at: 9)
+        try store.delete(sample("deleted", time: 5))
+
+        #expect(try store.done(since: 5) == ["read", "deleted", "tapped"])
+    }
+
     @Test func deletionFromTheServerRemovesAllUpdatesButOnlyOnce() throws {
         func backup(_ id: String, topic: String = "cron") -> Message {
             var message = sample(id, time: 1)
@@ -86,13 +133,13 @@ extension Store {
         let store = try store(
             sample("a", time: 1), backup("start"), backup("other", topic: "work"), backup("end"))
 
-        try store.apply(deletion: backup("deletion"))
+        #expect(try store.apply(deletion: backup("deletion")))
         #expect(try store.ids() == ["other", "a"])
         #expect(try store.unread().count == 2)
         #expect(try store.latestID() == "deletion")
 
         try store.insert(backup("next"))
-        try store.apply(deletion: backup("deletion"))
+        #expect(try !store.apply(deletion: backup("deletion")))
         #expect(try store.ids() == ["next", "other", "a"])
     }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import SysntfyCore
+import SysntfyViews
 
 /// One message in the popover. Clicking it marks it as read.
 struct MessageCard: View {
@@ -179,30 +180,5 @@ struct MessageCard: View {
         if !stored.isRead {
             session.markRead(message.id)
         }
-    }
-}
-
-/// An image from the web, or a placeholder until it is there. It is never enlarged.
-private struct WebImage<Placeholder: View>: View {
-    let images: ImageLoader
-    let url: URL
-    let maxHeight: CGFloat
-    @ViewBuilder let placeholder: Placeholder
-    @State private var image: CGImage?
-
-    var body: some View {
-        ZStack {
-            if let image {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(
-                        maxWidth: CGFloat(image.width),
-                        maxHeight: min(maxHeight, CGFloat(image.height)))
-            } else {
-                placeholder
-            }
-        }
-        .task(id: url) { image = await images.image(at: url) }
     }
 }

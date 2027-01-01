@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import os
 
 @testable import SysntfyCore
 
@@ -47,20 +48,35 @@ final class LocalServer: Sendable {
     let address: String
     /// The requests, as they were received.
     let requests: AsyncStream<String>
+    private let received: AsyncStream<String>.Continuation
     private let listener: NWListener
 
-    init(reply: String, body: Data = Data(), after: AfterReply = .close) async throws {
+    /// - Parameters:
+    ///   - delay: Seconds between a request and its reply
+    ///   - failures: How many requests fail before the first reply
+    init(
+        reply: String, body: Data = Data(), after: AfterReply = .close, delay: TimeInterval = 0,
+        failures: Int = 0
+    ) async throws {
+        let failures = OSAllocatedUnfairLock(initialState: failures)
         let listener = try NWListener(using: .tcp, on: .any)
         let (requests, received) = AsyncStream<String>.makeStream()
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
             Self.receive(connection, Data()) { request in
                 received.yield(request)
-                connection.send(
-                    content: Data(reply.utf8) + body, isComplete: after == .close,
-                    completion: .contentProcessed { _ in
-                        if after == .close { connection.cancel() }
-                    })
+                let fails = failures.withLock { left in
+                    left -= 1
+                    return left >= 0
+                }
+                if fails { return connection.cancel() }
+                DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+                    connection.send(
+                        content: Data(reply.utf8) + body, isComplete: after == .close,
+                        completion: .contentProcessed { _ in
+                            if after == .close { connection.cancel() }
+                        })
+                }
             }
         }
         let (ready, isReady) = AsyncStream<Void>.makeStream()
@@ -71,11 +87,21 @@ final class LocalServer: Sendable {
         for await _ in ready {}
         self.listener = listener
         self.requests = requests
+        self.received = received
         address = "http://127.0.0.1:\(listener.port!.rawValue)"
     }
 
     deinit {
         listener.cancel()
+    }
+
+    /// Accept no more requests.
+    ///
+    /// - Returns: The ones that the test did not wait for
+    func stop() async -> [String] {
+        listener.cancel()
+        received.finish()
+        return await requests.reduce(into: []) { $0.append($1) }
     }
 
     /// Read until the request is complete: its head, then as much as `Content-Length` says.

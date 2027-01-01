@@ -1,3 +1,6 @@
 /target
 /macos/.build
 .env
+/ios/.build
+/ios/Local.xcconfig
+xcuserdata/

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import SysntfyCore
+import SysntfyViews
 
 /// Creates the parts of the app once macOS has started it, and connects them.
 @MainActor
@@ -74,8 +75,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return window
     }
 
+    /// Save what was typed. If there is something to say about that, the window stays open the first
+    /// time.
+    func windowShouldClose(_ window: NSWindow) -> Bool {
+        guard let form = settings?.form else { return true }
+        let isExplained = form.serverError != nil
+        form.saveServer()
+        return isExplained || form.serverError == nil
+    }
+
     func windowWillClose(_ notification: Notification) {
-        settings?.form.saveServer()
         // The next window starts with the settings in use, not with what was typed in this one.
         settings = nil
     }

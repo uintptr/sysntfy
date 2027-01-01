@@ -46,11 +46,13 @@ extension Topic {
 /// Why something typed in the settings was refused.
 enum ConfigurationError: LocalizedError, Equatable {
     case invalidServer
+    case insecureServer
     case invalidTopic(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidServer: "The address must start with https:// or http://"
+        case .insecureServer: "On the iPhone, the address must start with https://"
         case .invalidTopic(let name):
             "“\(name)” is not a topic: use up to 64 letters, digits, “-” or “_”"
         }
@@ -70,16 +72,46 @@ public struct Configuration: Equatable, Sendable, Codable {
         token?.secret ?? ""
     }
 
-    /// Change the server. Spaces around it and slashes at its end are removed.
+    #if os(iOS)
+        // iOS only allows connections without encryption in the home network, and the phone needs
+        // the server everywhere.
+        private static let allowsHTTP = false
+    #else
+        private static let allowsHTTP = true
+    #endif
+
+    /// Change the server. If it is on another computer, this forgets the token, which must only be
+    /// sent to the server that it is for.
+    ///
+    /// Spaces around the address and slashes at its end are removed. The name of the server becomes
+    /// lowercase, and the usual port is left out: notifications on the iPhone are recognized by the
+    /// address, so there can only be one way to write it.
     public mutating func setServer(_ text: String) throws {
+        try setServer(text, allowsHTTP: Self.allowsHTTP)
+    }
+
+    mutating func setServer(_ text: String, allowsHTTP: Bool) throws {
+        let refusal: ConfigurationError = allowsHTTP ? .invalidServer : .insecureServer
         var address = text.trimmingCharacters(in: .whitespacesAndNewlines)
         while address.hasSuffix("/") {
             address.removeLast()
         }
-        guard !address.contains(where: \.isWhitespace), webURL(address) != nil else {
-            throw ConfigurationError.invalidServer
+        guard !address.contains(where: \.isWhitespace), webURL(address) != nil,
+            var parts = URLComponents(string: address)
+        else { throw refusal }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
+        if parts.port == (parts.scheme == "https" ? 443 : 80) {
+            parts.port = nil
         }
-        server = address
+        guard let cleaned = parts.string, allowsHTTP || parts.scheme == "https" else {
+            throw refusal
+        }
+        // Older versions saved the name of the server as it was typed.
+        if parts.host != URLComponents(string: server)?.host?.lowercased() {
+            token = nil
+        }
+        server = cleaned
     }
 
     /// Change the access token. A blank one means no token.
@@ -128,7 +160,7 @@ extension Configuration {
     }
 
     /// Load the configuration, or return the default one if there is no file.
-    static func load(from directory: URL) throws -> Self {
+    public static func load(from directory: URL) throws -> Self {
         if let data = try contents(of: file(in: directory)) {
             return try JSONDecoder().decode(Self.self, from: data)
         }

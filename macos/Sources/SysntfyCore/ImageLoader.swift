@@ -56,6 +56,10 @@ public actor ImageLoader {
             return image
         } catch {
             Self.logger.warning("image not shown: \(error.localizedDescription)")
+            if error is URLError {
+                // The connection failed, so try again later. A missing or broken file stays so.
+                images[url] = nil
+            }
             return nil
         }
     }

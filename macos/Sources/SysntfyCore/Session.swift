@@ -52,6 +52,9 @@ public final class Session {
     public private(set) var failedDeletion: String?
     /// Icons and pictures of messages.
     public let images: ImageLoader
+    /// Called when messages were deleted or read. The iPhone app then takes their notifications off
+    /// the screen.
+    @ObservationIgnored public var onRemoval: @MainActor ([Removal]) async -> Void = { _ in }
 
     private struct Answer: Hashable {
         let message: String
@@ -59,12 +62,18 @@ public final class Session {
     }
 
     private var answers: [Answer: AnswerStatus] = [:]
+    /// Everything that was sent before this time has arrived.
+    private var lastCaughtUp = Date.distantPast
     /// How many messages to load: none while the history is not on screen.
     private var limit = 0
     private let directory: URL
     private let store: Store
     private let now: () -> Date
     private var stream: Task<Void, Never>?
+    /// The last ``perform(_:)``, which is done when all of them are.
+    private var work: Task<Void, Never>?
+    private var isPaused: Bool
+    private let hidesQuietMessages: Bool
     private static let logger = Logger(subsystem: "sysntfy", category: "session")
 
     /// Load the settings and the history, and connect to the server.
@@ -72,13 +81,26 @@ public final class Session {
     /// - Parameters:
     ///   - directory: Where the files are. It is created if needed, and other users of this
     ///     computer cannot read it
+    ///   - history: Where the history is, if that is another directory. On the iPhone, the one with
+    ///     the settings is shared, and iOS ends an app that has a database open there
+    ///   - isPaused: Whether to wait for ``resume()`` before connecting
+    ///   - hidesQuietMessages: Whether quiet hours hide new messages. On the iPhone, they only
+    ///     silence the notifications
     ///   - now: The clock, which tests replace
-    public init(directory: URL, now: @escaping () -> Date = { .now }) throws {
-        try FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700])
-        let database = directory.appending(path: "history.db").path(percentEncoded: false)
+    public init(
+        directory: URL, history: URL? = nil, isPaused: Bool = false,
+        hidesQuietMessages: Bool = true, now: @escaping () -> Date = { .now }
+    ) throws {
+        for directory in [directory, history ?? directory] {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+        }
+        let database = (history ?? directory).appending(path: "history.db")
+            .path(percentEncoded: false)
         self.directory = directory
+        self.isPaused = isPaused
+        self.hidesQuietMessages = hidesQuietMessages
         self.now = now
         configuration = try Configuration.load(from: directory)
         store = try Store(path: database)
@@ -96,6 +118,7 @@ public final class Session {
             return
         }
         status = .connecting
+        guard !isPaused else { return }
         let events = MessageStream(configuration).events(after: attempt { try store.latestID() })
         // `weak` lets the session be freed while this task is waiting for an event.
         stream = Task { [weak self] in
@@ -105,6 +128,52 @@ public final class Session {
                 receive(event)
             }
         }
+    }
+
+    /// Close the connection until ``resume()``, because iOS stops apps that are not on the screen.
+    ///
+    /// This also forgets the failures that the user has now seen, so that images are tried again.
+    public func pause() {
+        isPaused = true
+        connect()
+        forgetFailures()
+    }
+
+    private func forgetFailures() {
+        failedDeletion = nil
+        Task { await images.clear() }
+    }
+
+    /// Connect again after ``pause()``, at once. This gets everything that was missed.
+    public func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        connect()
+        refresh()
+    }
+
+    /// Start something that ``finish()`` waits for.
+    private func perform(_ operation: @escaping @MainActor () async -> Void) {
+        // All of them run at the same time. Each one only waits at its end for the one before.
+        work = Task { [work] in
+            await operation()
+            await work?.value
+        }
+    }
+
+    /// Wait until everything that the user did is sent, or has failed.
+    public func finish() async {
+        await work?.value
+    }
+
+    private func remove(_ removals: [Removal]) {
+        guard !removals.isEmpty else { return }
+        perform { [onRemoval] in await onRemoval(removals) }
+    }
+
+    /// The time in seconds since 1970, as in messages.
+    private var time: Int {
+        Int(now().timeIntervalSince1970)
     }
 
     /// Log a failure that the user can do nothing about.
@@ -122,10 +191,8 @@ public final class Session {
     /// The connection reports something every minute or two, even if it is only a failure. So
     /// hidden messages show up soon after the quiet hours, without a timer.
     private func refresh() {
-        let now = now()
-        let cutoff = Int(now.timeIntervalSince1970) - Self.historyDays * 86_400
-        attempt { try store.prune(before: cutoff) }
-        quietPeriods = configuration.quietPeriods(at: now)
+        attempt { try store.prune(before: time - Self.historyDays * 86_400) }
+        quietPeriods = hidesQuietMessages ? configuration.quietPeriods(at: now()) : [:]
         unread = attempt { try store.unread(during: quietPeriods) } ?? unread
         messages = attempt { try store.recent(limit: limit, during: quietPeriods) } ?? messages
     }
@@ -134,6 +201,9 @@ public final class Session {
     func receive(_ event: StreamEvent) {
         switch event {
         case .online: status = .online
+        case .caughtUp:
+            status = .online
+            lastCaughtUp = now()
         case .offline(let reason): status = .offline(reason)
         case .message(let message):
             attempt {
@@ -143,13 +213,25 @@ public final class Session {
                     try store.insert(message)
                 }
             }
-        case .deletion(let deletion): attempt { try store.apply(deletion: deletion) }
+        case .deletion(let deletion):
+            if attempt({ try store.apply(deletion: deletion) }) == true {
+                remove([Removal(deletion)])
+            }
+        case .reading(let reading):
+            if attempt({ try store.apply(reading: reading) }) == true {
+                remove([Removal(reading)])
+            }
         }
         refresh()
     }
 
     private func loaded(_ id: String) -> Message? {
         messages.first { $0.id == id }?.message
+    }
+
+    /// Whether a message has arrived, or was read before that. It may be deleted by now.
+    public func hasReceived(_ id: String) -> Bool {
+        attempt { try store.missing(from: [id]).isEmpty } ?? false
     }
 
     /// Save new settings, and use them. If they cannot be saved, the old ones stay in use.
@@ -184,20 +266,47 @@ public final class Session {
     public func unloadHistory() {
         limit = 0
         messages = []
-        failedDeletion = nil
-        Task { await images.clear() }
+        forgetFailures()
     }
 
-    /// Mark one message as read.
+    /// Mark one message as read, also if it has not arrived yet.
     public func markRead(_ id: String) {
-        attempt { try store.markRead(id: id) }
+        attempt { try store.markRead(id: id, at: time) }
+        remove(loaded(id).map { [Removal($0)] } ?? [])
         refresh()
     }
 
     /// Mark every message as read, except hidden ones, which the user has not seen yet.
     public func markAllRead() {
-        attempt { try store.markAllRead(during: quietPeriods) }
+        let messages = attempt { try store.markAllRead(during: quietPeriods) } ?? []
+        remove(messages.map { Removal($0) })
         refresh()
+    }
+
+    /// Bring a list of unread messages up to date.
+    ///
+    /// If only the notification about a message arrived so far, it stays in the list, unless the
+    /// connection would have delivered the message by now. And if only the notification says that a
+    /// message was deleted, it is not counted, although it is still here.
+    func update(_ list: inout Badge.List) {
+        attempt {
+            let missing = try store.missing(from: list.unread.keys)
+            let late = list.unread.filter {
+                missing.contains($0.key) && $0.value.added > lastCaughtUp && status != .noTopics
+            }
+            let here = try store.unreadMessages().map {
+                (
+                    $0.id,
+                    Badge.List.Entry(
+                        notificationID: $0.notificationID, time: $0.time, added: $0.date)
+                )
+            }
+            let deleted = Set(here.map(\.1).filter(list.isRemoved).map(\.notificationID))
+            list.unread = late.merging(here.filter { !list.isRemoved($0.1) }) { _, new in new }
+            list.removed = list.removed.filter { deleted.contains($0.key) }
+            // The server lets Apple try for 12 hours to deliver a notification.
+            list.done = try store.done(since: time - 86_400)
+        }
     }
 
     /// Delete a loaded message here at once, and on the user's other devices in the background.
@@ -207,7 +316,7 @@ public final class Session {
         guard let message = loaded(id) else { return }
         failedDeletion = nil
         if let request = URLRequest(deleting: message, using: configuration) {
-            Task {
+            perform { [self] in
                 do {
                     try await request.send()
                 } catch {
@@ -216,6 +325,8 @@ public final class Session {
             }
         }
         attempt { try store.delete(message) }
+        // The clock of the server, which set the time of the message, can be ahead of this one.
+        remove([Removal(message, deletedAt: max(time, message.time))])
         refresh()
     }
 
@@ -230,7 +341,7 @@ public final class Session {
         if let request = loaded(id)?.request(at: index).flatMap({ URLRequest($0) }) {
             let answer = Answer(message: id, index: index)
             answers[answer] = .sending
-            Task {
+            perform { [self] in
                 do {
                     try await request.send()
                     answers[answer] = .sent

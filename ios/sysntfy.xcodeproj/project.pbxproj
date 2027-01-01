@@ -1,0 +1,468 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5A0000000000000000000002 /* SysntfyCore in Frameworks */ = {
+			isa = PBXBuildFile;
+			productRef = 5A0000000000000000000001 /* SysntfyCore */;
+		};
+		5A0000000000000000000004 /* SysntfyViews in Frameworks */ = {
+			isa = PBXBuildFile;
+			productRef = 5A0000000000000000000003 /* SysntfyViews */;
+		};
+		5A0000000000000000000006 /* SysntfyCore in Frameworks */ = {
+			isa = PBXBuildFile;
+			productRef = 5A0000000000000000000005 /* SysntfyCore */;
+		};
+		5A0000000000000000000008 /* NotificationService.appex in Embed */ = {
+			isa = PBXBuildFile;
+			fileRef = 5A0000000000000000000007 /* NotificationService.appex */;
+			settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); };
+		};
+		5A000000000000000000000A /* ntfy-LICENSE in Resources */ = {
+			isa = PBXBuildFile;
+			fileRef = 5A0000000000000000000009 /* ntfy-LICENSE */;
+		};
+		5A000000000000000000000C /* emojis-LICENSE in Resources */ = {
+			isa = PBXBuildFile;
+			fileRef = 5A000000000000000000000B /* emojis-LICENSE */;
+		};
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5A000000000000000000000F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A000000000000000000000D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5A000000000000000000000E;
+			remoteInfo = NotificationService;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5A0000000000000000000010 /* Embed Extension */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				5A0000000000000000000008 /* extInApp */,
+			);
+			name = "Embed Extension";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		5A0000000000000000000011 /* sysntfy.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = sysntfy.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		5A0000000000000000000007 /* NotificationService.appex */ = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.app-extension";
+			includeInIndex = 0;
+			path = NotificationService.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		5A0000000000000000000012 /* Base.xcconfig */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = Base.xcconfig;
+			sourceTree = "<group>";
+		};
+		5A0000000000000000000013 /* App.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = App.plist;
+			sourceTree = "<group>";
+		};
+		5A0000000000000000000014 /* NotificationService.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = NotificationService.plist;
+			sourceTree = "<group>";
+		};
+		5A0000000000000000000015 /* App.entitlements */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.entitlements;
+			path = App.entitlements;
+			sourceTree = "<group>";
+		};
+		5A0000000000000000000016 /* NotificationService.entitlements */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.entitlements;
+			path = NotificationService.entitlements;
+			sourceTree = "<group>";
+		};
+		5A0000000000000000000009 /* ntfy-LICENSE */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text;
+			name = "ntfy-LICENSE";
+			path = "../assets/ntfy-LICENSE";
+			sourceTree = "<group>";
+		};
+		5A000000000000000000000B /* emojis-LICENSE */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text;
+			name = "emojis-LICENSE";
+			path = "../assets/emojis-LICENSE";
+			sourceTree = "<group>";
+		};
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		5A0000000000000000000017 /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+		5A0000000000000000000018 /* NotificationService */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = NotificationService;
+			sourceTree = "<group>";
+		};
+		5A0000000000000000000019 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5A000000000000000000001A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5A0000000000000000000002 /* coreInApp */,
+				5A0000000000000000000004 /* viewsInApp */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A000000000000000000001B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5A0000000000000000000006 /* coreInExt */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5A000000000000000000001E /* root */ = {
+			isa = PBXGroup;
+			children = (
+				5A0000000000000000000017 /* dirApp */,
+				5A0000000000000000000018 /* dirNotificationService */,
+				5A0000000000000000000019 /* dirShared */,
+				5A000000000000000000001C /* config */,
+				5A0000000000000000000009 /* lic1 */,
+				5A000000000000000000000B /* lic2 */,
+				5A000000000000000000001D /* products */,
+			);
+			sourceTree = "<group>";
+			usesTabs = 0;
+			indentWidth = 4;
+		};
+		5A000000000000000000001C /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				5A0000000000000000000012 /* xcconfig */,
+				5A0000000000000000000013 /* p1 */,
+				5A0000000000000000000014 /* p2 */,
+				5A0000000000000000000015 /* e1 */,
+				5A0000000000000000000016 /* e2 */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		5A000000000000000000001D /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5A0000000000000000000011 /* app */,
+				5A0000000000000000000007 /* appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5A0000000000000000000023 /* sysntfy */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5A000000000000000000001F;
+			buildPhases = (
+				5A0000000000000000000020 /* srcApp */,
+				5A000000000000000000001A /* fwApp */,
+				5A0000000000000000000021 /* resApp */,
+				5A0000000000000000000010 /* embed */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5A0000000000000000000022 /* dep */,
+			);
+			fileSystemSynchronizedGroups = (
+				5A0000000000000000000017 /* dirApp */,
+				5A0000000000000000000019 /* dirShared */,
+			);
+			name = sysntfy;
+			packageProductDependencies = (
+				5A0000000000000000000001 /* coreDepApp */,
+				5A0000000000000000000003 /* viewsDepApp */,
+			);
+			productName = sysntfy;
+			productReference = 5A0000000000000000000011;
+			productType = "com.apple.product-type.application";
+		};
+		5A000000000000000000000E /* NotificationService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5A0000000000000000000024;
+			buildPhases = (
+				5A0000000000000000000025 /* srcExt */,
+				5A000000000000000000001B /* fwExt */,
+				5A0000000000000000000026 /* resExt */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5A0000000000000000000018 /* dirNotificationService */,
+				5A0000000000000000000019 /* dirShared */,
+			);
+			name = NotificationService;
+			packageProductDependencies = (
+				5A0000000000000000000005 /* coreDepExt */,
+			);
+			productName = NotificationService;
+			productReference = 5A0000000000000000000007;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5A000000000000000000000D /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2730;
+				LastUpgradeCheck = 2730;
+			};
+			buildConfigurationList = 5A0000000000000000000027;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5A000000000000000000001E;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5A0000000000000000000028 /* package */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5A000000000000000000001D;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5A0000000000000000000023 /* appTarget */,
+				5A000000000000000000000E /* extTarget */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5A0000000000000000000021 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5A000000000000000000000A /* lic1InApp */,
+				5A000000000000000000000C /* lic2InApp */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A0000000000000000000026 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5A0000000000000000000020 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A0000000000000000000025 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5A0000000000000000000022 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5A000000000000000000000E /* NotificationService */;
+			targetProxy = 5A000000000000000000000F;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		5A0000000000000000000029 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A0000000000000000000012 /* Base.xcconfig */;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		5A000000000000000000002A /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5A0000000000000000000012 /* Base.xcconfig */;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		5A000000000000000000002B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_FILE = Config/App.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		5A000000000000000000002C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_FILE = Config/App.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		5A000000000000000000002D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/NotificationService.entitlements;
+				INFOPLIST_FILE = Config/NotificationService.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = sysntfy;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).NotificationService";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		5A000000000000000000002E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/NotificationService.entitlements;
+				INFOPLIST_FILE = Config/NotificationService.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = sysntfy;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).NotificationService";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5A0000000000000000000027 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A0000000000000000000029 /* Debug */,
+				5A000000000000000000002A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5A000000000000000000001F = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A000000000000000000002B /* Debug */,
+				5A000000000000000000002C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5A0000000000000000000024 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A000000000000000000002D /* Debug */,
+				5A000000000000000000002E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		5A0000000000000000000028 /* macos */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../macos;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5A0000000000000000000001 /* SysntfyCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A0000000000000000000028 /* macos */;
+			productName = SysntfyCore;
+		};
+		5A0000000000000000000003 /* SysntfyViews */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A0000000000000000000028 /* macos */;
+			productName = SysntfyViews;
+		};
+		5A0000000000000000000005 /* SysntfyCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A0000000000000000000028 /* macos */;
+			productName = SysntfyCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+
+	};
+	rootObject = 5A000000000000000000000D /* Project object */;
+}

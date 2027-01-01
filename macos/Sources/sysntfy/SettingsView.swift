@@ -1,5 +1,6 @@
 import SwiftUI
 import SysntfyCore
+import SysntfyViews
 
 /// The settings window. Every change is saved and used right away.
 struct SettingsView: View {
@@ -10,14 +11,19 @@ struct SettingsView: View {
 
     // `@Bindable` lets text fields and switches change the form.
     @Bindable var form: SettingsForm
+    @State private var login = LoginItem()
     @FocusState private var focus: Field?
 
     var body: some View {
         // Leave room for the title bar.
         FittingHeight(max: (NSScreen.main?.visibleFrame.height ?? 800) - 40) { sections }
             .frame(width: 580)
-            // Leaving a field is enough to save it, as in the settings of macOS.
-            .onChange(of: focus, form.saveServer)
+            // Leaving both fields is enough to save them, as in the settings of macOS. Only
+            // together, because a new token may be for the address that is typed next, and must not
+            // be sent to the old one.
+            .onChange(of: focus) {
+                if focus == nil { form.saveServer() }
+            }
     }
 
     private var sections: some View {
@@ -28,7 +34,8 @@ struct SettingsView: View {
                     .onSubmit(form.saveServer)
                 SecureField("Access token", text: $form.token, prompt: Text("Optional"))
                     .focused($focus, equals: .token)
-                    .onSubmit(form.saveServer)
+                    // Not saved yet, because the address may have to change first.
+                    .onSubmit { focus = .server }
                 message(form.serverError)
             }
             Section {
@@ -59,8 +66,8 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Section("General") {
-                Toggle("Open at login", isOn: $form.opensAtLogin)
-                message(form.loginError)
+                Toggle("Open at login", isOn: $login.isEnabled)
+                message(login.error)
                 LabeledContent("Version", value: version)
             }
         }

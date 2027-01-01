@@ -107,6 +107,22 @@ private func eventually(_ condition: () -> Bool) async throws {
         }
     }
 
+    @Test func quietHoursOnlyHideMessagesWhereThatIsWanted() async throws {
+        try await withDirectory { directory in
+            var settings = try configuration(server: deadServer)
+            settings.topics[0].quietHours = quietHours(days: Set(1...7))
+            for (hides, ids) in [(true, []), (false, ["a"])] {
+                let session = try Session(
+                    directory: directory, isPaused: true, hidesQuietMessages: hides)
+                try session.save(settings)
+                session.loadHistory()
+                session.receive(sample("a"))
+                #expect(session.ids == ids)
+                #expect(session.unread.count == ids.count)
+            }
+        }
+    }
+
     @Test func olderMessagesAreLoadedPageByPage() async throws {
         try await withDirectory { directory in
             let session = try Session(directory: directory)
@@ -143,6 +159,43 @@ private func eventually(_ condition: () -> Bool) async throws {
         }
     }
 
+    @Test func readingOnAnotherDeviceMarksTheMessageHere() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            session.loadHistory()
+            var removals: [Removal] = []
+            session.onRemoval = { removals += $0 }
+            var reading = sample("reading")
+            reading.sequenceID = "a"
+
+            session.receive(.message(sample("a")))
+            session.receive(.message(sample("b")))
+            session.receive(.reading(reading))
+            session.receive(.reading(reading))
+
+            #expect(Set(session.messages.filter(\.isRead).map(\.id)) == ["a"])
+            #expect(session.unread.count == 1)
+            await session.finish()
+            #expect(removals == [Removal(reading)])
+        }
+    }
+
+    /// A notification can be slower than the deletion of its message.
+    @Test func deletedMessageStillCountsAsReceived() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            session.loadHistory()
+            #expect(!session.hasReceived("a"))
+
+            session.receive(.message(sample("a")))
+            #expect(session.hasReceived("a"))
+            session.delete("a")
+
+            #expect(session.messages.isEmpty)
+            #expect(session.hasReceived("a"))
+        }
+    }
+
     @Test func deletionOnAnotherDeviceRemovesTheMessageHere() async throws {
         try await withDirectory { directory in
             let session = try Session(directory: directory)
@@ -155,6 +208,135 @@ private func eventually(_ condition: () -> Bool) async throws {
 
             #expect(session.ids == ["b"])
             #expect(session.unread.count == 1)
+        }
+    }
+
+    @Test func notificationsOfDeletedAndReadMessagesAreTakenAway() async throws {
+        try await withDirectory { directory in
+            let now = Int(Date.now.timeIntervalSince1970)
+            let clock = Date(timeIntervalSince1970: TimeInterval(now + 5))
+            let session = try Session(directory: directory, isPaused: true, now: { clock })
+            try session.save(configuration(server: deadServer))
+            session.loadHistory()
+            var removed: [Removal] = []
+            session.onRemoval = { removed += $0 }
+            let messages = ["a", "b", "c", "d"].enumerated().map { sample($1, time: now - $0) }
+            var deletion = sample("deletion", time: now + 1)
+            deletion.sequenceID = "c"
+            for message in messages { session.receive(message) }
+
+            session.markRead("a")
+            session.delete("b")
+            // The server repeats deletions, but by then there may be a newer notification.
+            session.receive(.deletion(deletion))
+            session.receive(.deletion(deletion))
+            session.markAllRead()
+            await session.finish()
+
+            #expect(removed.map(\.notificationID) == messages.map(\.notificationID))
+            // With the time, a notification about a newer update can stay. But deleting a message
+            // here also deletes the newer updates.
+            #expect(removed.map(\.time) == [now, now + 5, now + 1, now - 3])
+        }
+    }
+
+    /// The time of a message comes from the server, whose clock can be ahead.
+    @Test func notificationOfADeletedMessageGoesAwayWhateverTheClocksSay() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            try session.save(configuration(server: deadServer))
+            session.loadHistory()
+            var removed: [Removal] = []
+            session.onRemoval = { removed += $0 }
+            let message = sample("a", time: Int(Date.now.timeIntervalSince1970) + 30)
+            session.receive(message)
+
+            session.delete("a")
+            await session.finish()
+
+            #expect(removed == [Removal(message)])
+        }
+    }
+
+    @Test func messageCanBeReadBeforeItArrives() async throws {
+        try await withDirectory { directory in
+            // A tap on its notification opened its link. iOS can stop the app before the user opens
+            // it again.
+            try Session(directory: directory).markRead("a")
+
+            let session = try Session(directory: directory)
+            session.loadHistory()
+            session.receive(sample("a"), sample("b"))
+
+            #expect(session.messages.map(\.isRead) == [false, true])
+            #expect(session.unread.count == 1)
+        }
+    }
+
+    @Test func failedDeletionIsForgottenWhenTheAppIsLeft() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory)
+            try session.save(configuration(server: deadServer))
+            session.loadHistory()
+            session.receive(sample("a"))
+            session.delete("a")
+            try await eventually { session.failedDeletion != nil }
+
+            session.pause()
+
+            #expect(session.failedDeletion == nil)
+        }
+    }
+
+    /// iOS stops the app soon after the user has left it.
+    @Test func everythingTheUserDidCanBeWaitedFor() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory)
+            try session.save(configuration(server: deadServer))
+            session.loadHistory()
+            var question = sample("question")
+            question.actions = [.http(HTTPAction(label: "Yes", url: deadServer))]
+            session.receive(sample("a"), question)
+
+            session.delete("a")
+            session.answer("question", index: 0)
+            session.pause()
+            await session.finish()
+
+            #expect(session.failedDeletion != nil)
+            #expect(session.answerStatus("question", index: 0) != .sending)
+        }
+    }
+
+    @Test func connectionStopsWhilePausedAndContinuesWhereItWas() async throws {
+        try await withDirectory { directory in
+            let line =
+                #"{"id":"m1","time":\#(Int(Date.now.timeIntervalSince1970)),"#
+                + #""event":"message","topic":"cron"}"#
+            let server = try await LocalServer(
+                reply: "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n\(line)\n",
+                after: .stayOpen)
+            let settings = directory.appending(path: "settings")
+            let history = directory.appending(path: "history")
+            let session = try Session(directory: settings, history: history, isPaused: true)
+            try session.save(try configuration(server: server.address))
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(session.status == .connecting)
+
+            session.resume()
+            try await eventually { session.unread.count == 1 }
+            session.pause()
+            #expect(session.status == .connecting)
+            session.resume()
+            try await eventually { session.status == .online }
+
+            // Nothing was asked while it was paused, or there would be one more request first.
+            let requests = try await server.requests.first(2)
+            #expect(requests[0].hasPrefix("GET /cron/json?since=all "))
+            #expect(requests[1].hasPrefix("GET /cron/json?since=m1 "))
+            let files = FileManager.default
+            #expect(try files.contentsOfDirectory(atPath: settings.path()) == ["config.json"])
+            #expect(files.fileExists(atPath: history.appending(path: "history.db").path()))
         }
     }
 
