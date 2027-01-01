@@ -181,6 +181,9 @@ impl Session {
                 StreamEvent::Deletion(deletion) => {
                     logged(self.store.apply_deletion(&deletion));
                 }
+                StreamEvent::Reading(reading) => {
+                    logged(self.store.apply_reading(&reading));
+                }
             }
         }
         if changed {
@@ -513,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn deletion_on_another_device_removes_the_message_here() {
+    fn deletion_and_reading_on_another_device_are_repeated_here() {
         let (mut session, _wakes) = session();
         session.load_history();
         let deletion = Message {
@@ -532,6 +535,15 @@ mod tests {
 
         assert_eq!(ids(&session), ["b"]);
         assert_eq!(session.unread().count, 1);
+
+        let reading = Message {
+            sequence_id: Some("b".to_owned()),
+            ..sample("reading", clock::now(), 3)
+        };
+        receive(&mut session, [StreamEvent::Reading(Box::new(reading))]);
+
+        assert_eq!(ids(&session), ["b"]);
+        assert_eq!(session.unread().count, 0);
     }
 
     #[test]

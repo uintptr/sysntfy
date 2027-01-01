@@ -41,6 +41,15 @@ const IS_VISIBLE: &str = "
     ) ELSE 1 END
 ";
 
+/// Condition for a message and its other updates, which have the same topic and sequence.
+///
+/// As in [`IS_VISIBLE`], `CASE` keeps SQLite away from the empty body of deleted messages.
+const IS_UPDATE: &str = "
+    CASE WHEN body != '' THEN
+        json_extract(body, '$.topic') = ? AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
+    END
+";
+
 /// Reasons a history operation can fail.
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -169,7 +178,7 @@ impl Store {
         Ok(())
     }
 
-    /// Delete a message and its other updates, which have the same topic and sequence.
+    /// Delete a message and its other updates.
     ///
     /// Their content is erased, but empty rows stay until [`Store::prune`] removes them. The rows
     /// stop the server from delivering the messages again, and keep [`Store::latest_id`] right.
@@ -178,37 +187,55 @@ impl Store {
     ///
     /// Returns `StoreError::Database` if the update fails.
     pub fn delete(&self, message: &Message) -> Result<(), StoreError> {
-        // As in `IS_VISIBLE`, `CASE` keeps SQLite away from the empty body of deleted messages.
         self.connection
-            .prepare_cached(
-                "UPDATE messages SET read = 1, body = '' WHERE CASE WHEN body != '' THEN
-                     json_extract(body, '$.topic') = ?
-                     AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
-                 END",
-            )?
+            .prepare_cached(&format!(
+                "UPDATE messages SET read = 1, body = '' WHERE {IS_UPDATE}"
+            ))?
             .execute([message.topic.as_str(), message.sequence()])?;
         Ok(())
     }
 
-    /// Delete a message because the server says so.
+    /// Do what the server says about a message, unless that is already done.
     ///
-    /// After a reconnection, the server can repeat a deletion that is already done. By then, there
-    /// may be a new message with the same sequence, which has to stay. So the deletion is
-    /// remembered like a discarded message, and only done once.
+    /// After a reconnection, the server can repeat itself. By then, there may be a new message with
+    /// the same sequence, which has to stay as it is. So the event is remembered like a discarded
+    /// message.
+    fn once<F>(&self, event: &Message, change: F) -> Result<(), StoreError>
+    where
+        F: FnOnce() -> Result<(), StoreError>,
+    {
+        let is_done = self
+            .connection
+            .prepare_cached("SELECT 1 FROM messages WHERE id = ?")?
+            .exists([&event.id])?;
+        if is_done {
+            return Ok(());
+        }
+        change()?;
+        self.discard(event)
+    }
+
+    /// Delete a message, and its other updates, because the server says so.
     ///
     /// # Errors
     ///
     /// Returns `StoreError::Database` if the history cannot be read or written.
     pub fn apply_deletion(&self, deletion: &Message) -> Result<(), StoreError> {
-        let is_done = self
-            .connection
-            .prepare_cached("SELECT 1 FROM messages WHERE id = ?")?
-            .exists([&deletion.id])?;
-        if is_done {
-            return Ok(());
-        }
-        self.delete(deletion)?;
-        self.discard(deletion)
+        self.once(deletion, || self.delete(deletion))
+    }
+
+    /// Mark a message, and its other updates, as read because the server says so.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the history cannot be read or written.
+    pub fn apply_reading(&self, reading: &Message) -> Result<(), StoreError> {
+        self.once(reading, || {
+            self.connection
+                .prepare_cached(&format!("UPDATE messages SET read = 1 WHERE {IS_UPDATE}"))?
+                .execute([reading.topic.as_str(), reading.sequence()])?;
+            Ok(())
+        })
     }
 
     /// Count the unread messages, except the ones that quiet hours hide.
@@ -480,6 +507,24 @@ mod tests {
         store.insert(&backup("next", "cron")).unwrap();
         store.apply_deletion(&backup("deletion", "cron")).unwrap();
         assert_eq!(ids(&store, &LOUD), ["next", "other", "a"]);
+    }
+
+    #[test]
+    fn reading_from_the_server_covers_all_updates_but_only_once() {
+        let backup = |id| Message {
+            sequence_id: Some("backup".to_owned()),
+            ..sample(id, 1, 3)
+        };
+        let store = store_with(&[sample("a", 1, 3), backup("start"), backup("end")]);
+
+        store.apply_reading(&backup("reading")).unwrap();
+        assert_eq!(ids(&store, &LOUD), ["end", "start", "a"]);
+        assert_eq!(store.unread(&LOUD).unwrap().count, 1);
+        assert_eq!(store.latest_id().unwrap().as_deref(), Some("reading"));
+
+        store.insert(&backup("next")).unwrap();
+        store.apply_reading(&backup("reading")).unwrap();
+        assert_eq!(store.unread(&LOUD).unwrap().count, 2);
     }
 
     #[test]

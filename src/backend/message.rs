@@ -30,6 +30,8 @@ pub enum Event {
     /// A message was deleted on another device, or on this one. This has an identifier and a time
     /// of its own, but the topic and the sequence of that message.
     MessageDelete(Box<Message>),
+    /// A message was marked as read on another device. This has the same fields as a deletion.
+    MessageClear(Box<Message>),
     /// Any event this client does not know about.
     #[serde(other)]
     Other,
@@ -394,7 +396,7 @@ pub mod tests {
         for (name, expected) in [
             ("open", Event::Open),
             ("keepalive", Event::Keepalive),
-            ("message_clear", Event::Other),
+            ("poll_request", Event::Other),
         ] {
             let line = format!(r#"{{"id":"a","time":5,"event":"{name}","topic":"t"}}"#);
             assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), expected);
@@ -402,13 +404,20 @@ pub mod tests {
     }
 
     #[test]
-    fn parses_deletions() {
-        let line = r#"{"id":"d","sequence_id":"a","time":5,"event":"message_delete","topic":"t"}"#;
-
-        let Event::MessageDelete(deletion) = serde_json::from_str(line).unwrap() else {
-            panic!("expected a deletion");
+    fn parses_deletions_and_readings() {
+        let parse = |event| {
+            let line =
+                format!(r#"{{"id":"d","sequence_id":"a","time":5,"event":"{event}","topic":"t"}}"#);
+            serde_json::from_str(&line).unwrap()
         };
 
+        let (Event::MessageDelete(deletion), Event::MessageClear(reading)) =
+            (parse("message_delete"), parse("message_clear"))
+        else {
+            panic!("expected a deletion and a reading");
+        };
+
+        assert_eq!(deletion, reading);
         assert_eq!(
             (deletion.id.as_str(), deletion.sequence(), deletion.time),
             ("d", "a", 5)

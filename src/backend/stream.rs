@@ -32,6 +32,8 @@ pub enum StreamEvent {
     Message(Box<Message>),
     /// A message was deleted, as described by [`Event::MessageDelete`].
     Deletion(Box<Message>),
+    /// A message was read, as described by [`Event::MessageClear`].
+    Reading(Box<Message>),
 }
 
 #[derive(Debug, Error)]
@@ -99,6 +101,10 @@ where
                 Ok(Event::MessageDelete(deletion)) => {
                     self.since = Some(deletion.id.clone());
                     self.report(StreamEvent::Deletion(deletion))?;
+                }
+                Ok(Event::MessageClear(reading)) => {
+                    self.since = Some(reading.id.clone());
+                    self.report(StreamEvent::Reading(reading))?;
                 }
                 Ok(Event::Other) => {}
                 Err(error) => tracing::warn!("ignoring an unreadable event: {error}"),
@@ -222,19 +228,24 @@ mod tests {
         let deletion = MESSAGE
             .replace("m1", "d1")
             .replace("message", "message_delete");
-        let input = format!("not json\n{{\"event\":\"keepalive\"}}\n{MESSAGE}\n{deletion}\n");
+        let reading = MESSAGE
+            .replace("m1", "r1")
+            .replace("message", "message_clear");
+        let input =
+            format!("not json\n{{\"event\":\"keepalive\"}}\n{MESSAGE}\n{deletion}\n{reading}\n");
 
         let result = subscriber.read_events(input.as_bytes());
 
         assert!(matches!(result, Err(StreamError::Closed)));
-        assert_eq!(subscriber.since.as_deref(), Some("d1"));
+        assert_eq!(subscriber.since.as_deref(), Some("r1"));
         let reported: Vec<_> = receiver.try_iter().collect();
         assert!(matches!(
             reported.as_slice(),
             [
                 StreamEvent::Online,
                 StreamEvent::Message(_),
-                StreamEvent::Deletion(_)
+                StreamEvent::Deletion(_),
+                StreamEvent::Reading(_)
             ]
         ));
     }
