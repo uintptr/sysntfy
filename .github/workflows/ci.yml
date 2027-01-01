@@ -1,0 +1,107 @@
+# Checks every change, and builds the programs for macOS and Linux. For a tag such as v1.0.6, they
+# also become the draft of a release. macos/sign_github.py signs the ones for macOS and publishes the
+# release, which is what install.sh then installs.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    # The compiler of Xcode 26, which the other Macs have, crashes on this app.
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift format lint --strict --recursive macos ios
+      - run: swift test --package-path macos
+      - run: macos/build.sh --arch arm64 --arch x86_64
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: >
+          cargo build --locked --release --package ntfy-cli
+          --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Pack the programs
+        run: |
+          mkdir package
+          mv macos/.build/sysntfy.app package
+          lipo -create -output package/ntfy target/*-apple-darwin/release/ntfy
+          # Macs with Apple silicon only start signed programs. This needs no certificate.
+          codesign --force --sign - package/ntfy
+          codesign --verify --strict package/sysntfy.app package/ntfy
+          tar --no-mac-metadata -czf sysntfy-macos.tar.gz -C package sysntfy.app ntfy
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: sysntfy-macos.tar.gz
+          if-no-files-found: error
+
+  linux:
+    strategy:
+      matrix:
+        # The app needs a C library that is at least as new as the one here, so these are old.
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare the tag with the version
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release
+      # Alpine has the C library for programs that run on any distribution.
+      - name: Build ntfy
+        run: |
+          docker run --rm --volume "$PWD:/source" --workdir /source \
+            --env CARGO_TARGET_DIR=target/alpine --env GIT_COMMIT="$(git describe --always --exclude '*')" \
+            rust:1-alpine sh -euc '
+              apk add --quiet linux-headers musl-dev
+              cargo build --locked --release --package ntfy-cli'
+      - name: Pack the programs
+        run: >
+          tar -czf "sysntfy-linux-${{ matrix.arch }}.tar.gz"
+          -C "$PWD/target/release" sysntfy -C "$PWD/target/alpine/release" ntfy
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: sysntfy-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # To confirm that the files are from here, which macos/sign_github.py checks.
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: "*.tar.gz"
+      - name: Create a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for archive in *.tar.gz; do
+            sha256sum "$archive" >"$archive.sha256"
+          done
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" \
+            --generate-notes *.tar.gz *.sha256

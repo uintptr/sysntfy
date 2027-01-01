@@ -15,6 +15,24 @@ of them is urgent:
 
 ## Install
 
+This installs the latest release, or updates to it, on macOS 14 or newer and on Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh
+```
+
+It puts the app for macOS in `/Applications`, and the one for Linux in `~/.local/bin`, which needs glibc
+2.35 or newer. The command line program [`ntfy`](#command-line) goes to `~/.local/bin` on both. To install
+only that one, for example on a server:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh -s -- ntfy
+```
+
+`SYSNTFY_INSTALL_DIR` is another directory for the app for macOS, and `SYSNTFY_BIN_DIR` for the programs.
+
+### From source
+
 First, get the source:
 
 ```sh
@@ -130,7 +148,8 @@ ntfy listen builds --since 1h
 `ntfy ask` prints the answer. It also works if the question is answered on the iPhone or in the macOS app,
 and its exit status says what the answer was. `ntfy --help` has the details.
 
-With Rust, `cargo install --path cli` installs it. `cli/build.sh` builds it in `target/cli` for Macs with
+The [installer](#install) has it. To build it yourself, `cargo install --path cli` needs only Rust.
+`cli/build.sh` builds it in `target/cli` for Macs with
 Apple silicon, and for Linux on x86_64 and arm64, which needs podman. The ones for Linux run on any
 distribution.
 
@@ -156,6 +175,26 @@ also logs it when it starts.
 
 The version is in `Cargo.toml` for all of them. Raise it for every build that someone is going to test. Then
 run `cargo build`, which also updates `Cargo.lock`, and commit both files.
+
+## Releases
+
+GitHub checks every push. For a tag with the version in `Cargo.toml`, it also builds the programs, and
+makes a draft of a release that only we can see:
+
+```sh
+git tag v1.0.6
+git push origin v1.0.6
+```
+
+GitHub does not have the certificate for macOS. So when the draft is there, run this on a Mac with the
+certificate and the login of [Signing on macOS](#signing-on-macos), and with the GitHub program `gh`:
+
+```sh
+macos/sign_github.py
+```
+
+It makes sure that the programs are the ones that GitHub built, signs them, lets Apple notarize them,
+replaces them in the release, and publishes it. From then on, the installer uses this release.
 
 ## Credits
 
