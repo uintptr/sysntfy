@@ -29,7 +29,14 @@ only that one, for example on a server:
 curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh -s -- ntfy
 ```
 
-`SYSNTFY_INSTALL_DIR` is another directory for the app for macOS, and `SYSNTFY_BIN_DIR` for the programs.
+To put the programs in another directory, add `--location`. It asks for your password if only an
+administrator can write there:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh -s -- ntfy --location /usr/local/bin
+```
+
+The app for macOS is not affected by it: set `SYSNTFY_INSTALL_DIR` for another directory than `/Applications`.
 
 ### From source
 
@@ -182,7 +189,7 @@ GitHub checks every push. For a tag with the version in `Cargo.toml`, it also bu
 makes a draft of a release that only we can see:
 
 ```sh
-git tag v1.0.6
+git tag -m "sysntfy 1.0.6" v1.0.6
 git push origin v1.0.6
 ```
 

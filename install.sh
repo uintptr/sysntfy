@@ -8,7 +8,10 @@
 #   curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | sh -s -- ntfy
 #
 # The app for macOS goes to /Applications, or to $SYSNTFY_INSTALL_DIR if it is set. The programs go to
-# ~/.local/bin, or to $SYSNTFY_BIN_DIR.
+# ~/.local/bin, or to another directory with this, which asks for your password if it has to:
+#
+#   curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh |
+#       sh -s -- --location /usr/local/bin
 set -eu
 
 releases=https://github.com/uintptr/sysntfy/releases
@@ -51,11 +54,20 @@ install_app() {
 # Everything runs from this function, called on the last line, so that a download of this script
 # that stops halfway does nothing.
 main() {
-    case ${1:-} in
-        '') parts='sysntfy ntfy' ;;
-        ntfy) parts=ntfy ;;
-        *) fail "there is no \"$1\", only \"ntfy\"" ;;
-    esac
+    parts='sysntfy ntfy'
+    bin=$HOME/.local/bin
+    while [ $# -gt 0 ]; do
+        case $1 in
+            ntfy) parts=ntfy ;;
+            --location)
+                bin=${2:-}
+                [ -n "$bin" ] || fail "--location needs a directory"
+                shift
+                ;;
+            *) fail "there is no \"$1\", only \"ntfy\" and \"--location <directory>\"" ;;
+        esac
+        shift
+    done
     system=$(uname -s)
     case $system-$(uname -m) in
         Darwin-*) archive=sysntfy-macos.tar.gz ;;
@@ -70,9 +82,14 @@ main() {
         mkdir -p "$directory"
         [ -w "$directory" ] || fail "you cannot write to $directory, so set SYSNTFY_INSTALL_DIR"
     fi
-    bin=${SYSNTFY_BIN_DIR:-$HOME/.local/bin}
-    mkdir -p "$bin"
-    is_ours "$bin/ntfy" || fail "$bin/ntfy is another program, so set SYSNTFY_BIN_DIR"
+    sudo=
+    if ! mkdir -p "$bin" 2>/dev/null || [ ! -w "$bin" ]; then
+        echo "Only an administrator can write to $bin"
+        sudo=sudo
+        sudo mkdir -p "$bin" || fail "could not write to $bin"
+    fi
+    bin=$(cd "$bin" && pwd)
+    is_ours "$bin/ntfy" || fail "$bin/ntfy is another program, so choose a directory with --location"
 
     # GitHub redirects this address to the one of the latest release, which ends in its tag.
     latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$releases/latest") ||
@@ -83,9 +100,7 @@ main() {
         *) fail "nothing has been released yet" ;;
     esac
 
-    # Inside the destination, so that the last step is only a rename. That replaces a program in one
-    # step, even while it is running.
-    temporary=$(mktemp -d "$bin/.sysntfy.XXXXXX")
+    temporary=$(mktemp -d)
     trap 'rm -rf "$temporary"' EXIT
     trap 'exit 1' HUP INT TERM
     download "$releases/download/$tag/$archive" "$temporary/$archive"
@@ -104,7 +119,10 @@ main() {
         if [ "$system-$part" = Darwin-sysntfy ]; then
             install_app
         else
-            mv -f "$temporary/$part" "$bin/$part"
+            # The rename replaces a program in one step, even while it is running. $sudo is not quoted,
+            # because it can be empty.
+            $sudo install -m 755 "$temporary/$part" "$bin/.$part.new"
+            $sudo mv -f "$bin/.$part.new" "$bin/$part"
             echo "Installed $part ${tag#v} in $bin"
         fi
     done
