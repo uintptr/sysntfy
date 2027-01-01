@@ -36,8 +36,8 @@ phone=$(jq -r '[.result.devices[]
     fail 'Turn on Developer Mode on the iPhone: Settings > Privacy & Security > Developer Mode.'
 phone=${phone#* }
 
-# The version is in the first section of Cargo.toml, as in macos/build.sh.
-version=$(sed -n '/^\[package\]$/,/^$/s/^version = "\(.*\)"$/\1/p' ../Cargo.toml)
+# The version is in Cargo.toml, as in macos/build.sh.
+version=$(sed -n '/^\[workspace\.package\]$/,/^$/s/^version = "\(.*\)"$/\1/p' ../Cargo.toml)
 commit=$(git describe --always --dirty --exclude '*' || echo unknown)
 xcodebuild -quiet -project sysntfy.xcodeproj -scheme sysntfy -destination "id=${phone#* }" \
     -derivedDataPath .build -allowProvisioningUpdates -allowProvisioningDeviceRegistration \

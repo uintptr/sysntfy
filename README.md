@@ -116,11 +116,43 @@ A message that is marked as read in ntfy's web app also counts as read here.
 
 On macOS, the settings and notifications are stored in `~/Library/Application Support/sysntfy`.
 
+## Command line
+
+`ntfy` sends notifications, asks questions, deletes notifications, and shows the ones of a topic as they
+arrive:
+
+```sh
+ntfy send builds "tests are green" -t CI
+ntfy ask builds "Deploy to production?" --timeout 120 && ./deploy.sh
+ntfy listen builds --since 1h
+```
+
+`ntfy ask` prints the answer. It also works if the question is answered on the iPhone or in the macOS app,
+and its exit status says what the answer was. `ntfy --help` has the details.
+
+With Rust, `cargo install --path cli` installs it. `cli/build.sh` builds it in `target/cli` for Macs with
+Apple silicon, and for Linux on x86_64 and arm64, which needs podman. The ones for Linux run on any
+distribution.
+
+It reads the server, and the topic to use when none is given, from `~/.config/ntfy/cli.toml`:
+
+```toml
+server = "https://ntfy.example.com"
+topic = "builds"
+```
+
+If the server needs an access token, put it in the environment variable `NTFY_TOKEN`.
+
+The program replaces a script, `ntfy_send`. With a link of that name to it, it has the same options as the
+script.
+
 ## Version
 
 All apps show their version at the bottom of the settings, with the commit that they were built from, such
 as `1.0.2 (da859f2)`. If it ends with `-dirty`, there were changes that were not committed. The Linux app
 also logs it when it starts.
+
+`ntfy --version` prints it too.
 
 The version is in `Cargo.toml` for all of them. Raise it for every build that someone is going to test. Then
 run `cargo build`, which also updates `Cargo.lock`, and commit both files.

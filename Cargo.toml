@@ -1,8 +1,16 @@
-[package]
-name = "sysntfy"
-version = "1.0.2"
+[workspace]
+members = ["cli"]
+
+[workspace.package]
+version = "1.0.6"
 edition = "2024"
 rust-version = "1.95"
+
+[package]
+name = "sysntfy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
 description = "Dock and menu bar client for ntfy notifications"
 
 [features]
@@ -63,7 +71,10 @@ features = [
     "NSView",
 ]
 
-[lints.clippy]
+[lints]
+workspace = true
+
+[workspace.lints.clippy]
 arithmetic_side_effects = "warn"
 # Correctness lints
 clone_on_ref_ptr = "warn"  # Avoid unnecessary clones of Arc/Rc

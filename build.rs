@@ -1,23 +1,28 @@
-//! Tells the compiler the commit that the program is built from, for `backend::VERSION`.
+//! Tells the compiler the commit that a program is built from, for its `VERSION`.
 
-use std::process::Command;
+use std::{env, path::Path, process::Command};
 
-fn git_commit() -> Option<String> {
-    let output = Command::new("git")
-        .args(["describe", "--always", "--dirty", "--exclude", "*"])
-        .output()
-        .ok()?;
-    let commit = String::from_utf8(output.stdout).ok()?;
-    output.status.success().then(|| commit.trim().to_owned())
+fn git(arguments: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(arguments).output().ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    output.status.success().then(|| text.trim().to_owned())
 }
 
 fn main() {
-    // The source code can also be used without git.
-    let commit = git_commit().unwrap_or_else(|| "unknown".to_owned());
+    // In a container without git, `cli/build.sh` says it. The source code can also be used without.
+    let commit = env::var("GIT_COMMIT")
+        .ok()
+        .or_else(|| git(&["describe", "--always", "--dirty", "--exclude", "*"]))
+        .unwrap_or_else(|| "unknown".to_owned());
     println!("cargo::rustc-env=GIT_COMMIT={commit}");
+    println!("cargo::rerun-if-env-changed=GIT_COMMIT");
     // Cargo runs this again if one of these changes. Git adds a line to the first one for every
     // commit, and the others decide whether there are changes that are not committed.
-    for path in [".git/logs/HEAD", "Cargo.toml", "assets", "src"] {
-        println!("cargo::rerun-if-changed={path}");
+    let commits = git(&["rev-parse", "--git-path", "logs/HEAD"]).unwrap_or_default();
+    for path in [commits.as_str(), "Cargo.toml", "assets", "src"] {
+        // Cargo would always run this again for a file that does not exist.
+        if Path::new(path).exists() {
+            println!("cargo::rerun-if-changed={path}");
+        }
     }
 }
