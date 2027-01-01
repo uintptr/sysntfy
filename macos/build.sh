@@ -21,7 +21,9 @@ cp ../assets/ntfy.svg ../assets/ntfy-LICENSE ../assets/emojis-LICENSE "$app/Cont
 # Both apps have the version in Cargo.toml. Dependencies can have such a line too, so only look in
 # the first section, which ends at an empty line.
 version=$(sed -n '/^\[package\]$/,/^$/s/^version = "\(.*\)"$/\1/p' ../Cargo.toml)
+commit=$(git describe --always --dirty --exclude '*' || echo unknown)
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+plutil -replace GitCommit -string "$commit" "$app/Contents/Info.plist"
 
 # Arm Macs only start signed programs. By default, the signature needs no developer account.
 if [ "${SYSNTFY_SIGN_IDENTITY:--}" = - ]; then
@@ -30,4 +32,4 @@ else
     # Apple only notarizes apps with a trusted time in their signature, and the hardened runtime.
     codesign --force --options runtime --timestamp --sign "$SYSNTFY_SIGN_IDENTITY" "$app"
 fi
-echo "Built $PWD/$app"
+echo "Built $PWD/$app, version $version ($commit)"

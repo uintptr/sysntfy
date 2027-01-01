@@ -68,14 +68,10 @@ struct SettingsView: View {
             Section("General") {
                 Toggle("Open at login", isOn: $login.isEnabled)
                 message(login.error)
-                LabeledContent("Version", value: version)
+                LabeledContent("Version", value: "\(AppVersion.current)")
             }
         }
         .formStyle(.grouped)
-    }
-
-    private var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     }
 
     @ViewBuilder private func message(_ error: String?) -> some View {

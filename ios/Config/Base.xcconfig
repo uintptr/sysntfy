@@ -1,4 +1,4 @@
-// Settings of both targets. The version comes from Cargo.toml, see ios/install.sh.
+// Settings of both targets. The version and the commit come from ios/install.sh.
 APP_BUNDLE_ID = ca.uintptr.sysntfy
 APP_GROUP = group.$(APP_BUNDLE_ID)
 
@@ -12,6 +12,7 @@ SWIFT_VERSION = 6.0
 CODE_SIGN_STYLE = Automatic
 CURRENT_PROJECT_VERSION = 1
 MARKETING_VERSION = 0
+GIT_COMMIT = unknown
 GENERATE_INFOPLIST_FILE = YES
 ALWAYS_SEARCH_USER_PATHS = NO
 ENABLE_USER_SCRIPT_SANDBOXING = YES

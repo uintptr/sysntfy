@@ -115,8 +115,12 @@ On macOS, the settings and notifications are stored in `~/Library/Application Su
 
 ## Version
 
-Both apps have the version in `Cargo.toml`. After changing it there, run `cargo build`, which also
-updates `Cargo.lock`, and commit both files.
+All apps show their version at the bottom of the settings, with the commit that they were built from, such
+as `1.0.2 (da859f2)`. If it ends with `-dirty`, there were changes that were not committed. The Linux app
+also logs it when it starts.
+
+The version is in `Cargo.toml` for all of them. Raise it for every build that someone is going to test. Then
+run `cargo build`, which also updates `Cargo.lock`, and commit both files.
 
 ## Credits
 

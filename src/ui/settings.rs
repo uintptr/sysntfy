@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use jiff::{SignedDuration, civil::Time};
 
-use crate::backend::{Config, QuietHours, TopicLine};
+use crate::backend::{Config, QuietHours, TopicLine, VERSION};
 
 use super::{
     theme::{regular, semibold},
@@ -44,9 +44,6 @@ const DAYS: [&str; 7] = [
     "Friday",
     "Saturday",
 ];
-
-/// `env!` reads the variable while compiling: Cargo sets it to the version in `Cargo.toml`.
-const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
 
 fn show_field(ui: &mut Ui, label: &str, field: TextEdit<'_>) {
     let label = ui.label(semibold(label));
@@ -237,7 +234,7 @@ impl SettingsForm {
                 }
                 let request = self.show_buttons(ui);
                 ui.add_space(12.0);
-                ui.label(regular(VERSION).small().weak());
+                ui.label(regular(format!("Version {VERSION}")).small().weak());
                 request
             })
             .inner
@@ -290,8 +287,9 @@ mod tests {
             form.show(ui);
         });
 
+        let version = format!("Version {VERSION}");
         let shown = output.shapes.iter().any(
-            |clipped| matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == VERSION),
+            |clipped| matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == version),
         );
         output.drop_without_applying_deltas();
         assert!(shown);

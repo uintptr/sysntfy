@@ -58,4 +58,7 @@ done
 rm -rf "$app"
 mv "$app.new" "$app"
 open "$app"
-echo "Installed sysntfy $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist") in $app"
+info() {
+    plutil -extract "$1" raw "$app/Contents/Info.plist"
+}
+echo "Installed sysntfy $(info CFBundleShortVersionString) ($(info GitCommit)) in $app"

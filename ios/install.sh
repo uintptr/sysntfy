@@ -38,12 +38,13 @@ phone=${phone#* }
 
 # The version is in the first section of Cargo.toml, as in macos/build.sh.
 version=$(sed -n '/^\[package\]$/,/^$/s/^version = "\(.*\)"$/\1/p' ../Cargo.toml)
+commit=$(git describe --always --dirty --exclude '*' || echo unknown)
 xcodebuild -quiet -project sysntfy.xcodeproj -scheme sysntfy -destination "id=${phone#* }" \
     -derivedDataPath .build -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
-    MARKETING_VERSION="$version" build
+    MARKETING_VERSION="$version" GIT_COMMIT="$commit" build
 
 app=.build/Build/Products/Debug-iphoneos/sysntfy.app
 xcrun devicectl device install app --device "${phone% *}" "$app"
 xcrun devicectl device process launch --device "${phone% *}" --terminate-existing \
     "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")"
-echo "Installed sysntfy $version"
+echo "Installed sysntfy $version ($commit)"

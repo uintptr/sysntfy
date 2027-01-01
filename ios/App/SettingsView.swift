@@ -30,7 +30,7 @@ struct SettingsView: View {
                 topics
                 notifications
                 Section {
-                    LabeledContent("Version", value: AppModel.version)
+                    LabeledContent("Version", value: "\(AppVersion.current)")
                     NavigationLink("Licenses") { LicensesView() }
                 }
             }

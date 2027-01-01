@@ -38,11 +38,7 @@ final class AppModel {
                 ).flatMap { try? Data(contentsOf: $0) })
         #endif
         registration = PushRegistration(
-            directory: directory, environment: environment, version: Self.version)
-    }
-
-    static var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+            directory: directory, environment: environment, version: AppVersion.current.number)
     }
 
     /// The app is on the screen: connect, and catch up.

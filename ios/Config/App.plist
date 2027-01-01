@@ -4,6 +4,9 @@
 <dict>
     <key>AppGroup</key>
     <string>$(APP_GROUP)</string>
+    <!-- The commit that the app is built from, which the settings show next to the version. -->
+    <key>GitCommit</key>
+    <string>$(GIT_COMMIT)</string>
     <!-- Buttons and pictures of messages can have an http:// address in the home network. For the
          rest of the internet, iOS still requires https://. -->
     <key>NSAppTransportSecurity</key>
