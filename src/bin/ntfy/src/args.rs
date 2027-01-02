@@ -39,9 +39,11 @@ Exit status of a question:
   2  nobody answered in time, or the question was deleted
   3  error
 
-The server and a topic to use when none is given are in ~/.config/ntfy/cli.toml:
+The server and a topic to use when none is given are in ~/.config/sysntfy/cli.toml, or on a Mac in
+~/Library/Application Support/sysntfy/cli.toml:
   server = \"https://ntfy.example.com\"
-  topic = \"builds\"";
+  topic = \"builds\"
+Without a server in there, it is the first one of the sysntfy app, with its access token.";
 
 /// Send notifications, ask questions, and listen to topics of an ntfy server.
 #[derive(Debug, Parser)]

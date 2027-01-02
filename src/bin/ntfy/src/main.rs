@@ -25,7 +25,7 @@ use crate::{
     ask::Outcome,
     client::{Client, MAX_ICON_BYTES, Subscription, TopicIcon},
     event::{Event, Kind, printable},
-    settings::Settings,
+    settings::{Server, Settings},
 };
 
 /// The exit status after an error. 1 and 2 are results of a question.
@@ -110,16 +110,28 @@ fn icon(client: &Client, command: IconCommand, quiet: bool) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    let path = settings::path()?;
+    let directory = settings::directory()?;
+    let path = directory.join("cli.toml");
     let settings = Settings::load(&path)?;
-    let server = cli.common.server.or(settings.server).with_context(|| {
-        format!(
-            "which server? Use --server or NTFY_SERVER, or write this to {}: \
-             server = \"https://...\"",
-            path.display()
-        )
-    })?;
-    let client = Client::new(server, cli.common.token.as_ref())?;
+    let server = if let Some(address) = cli.common.server.or(settings.server) {
+        // The token of the app's server is not for this one.
+        Server {
+            address,
+            token: None,
+        }
+    } else {
+        if let Some(old) = settings::old_path() {
+            settings::ensure_moved(&old, &path)?;
+        }
+        Server::of_app(directory.join("config.json"))?.with_context(|| {
+            format!(
+                "which server? Use --server or NTFY_SERVER, add it in the sysntfy app, or write \
+                 this to {}: server = \"https://...\"",
+                path.display()
+            )
+        })?
+    };
+    let client = Client::new(server.address, cli.common.token.or(server.token).as_ref())?;
     let topic = || {
         settings
             .topic

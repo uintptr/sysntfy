@@ -9,6 +9,7 @@ description = "Send notifications, ask questions, and listen to topics of an ntf
 anyhow.workspace = true
 build-info.workspace = true
 clap.workspace = true
+directories.workspace = true
 indicatif.workspace = true
 jiff.workspace = true
 secrecy.workspace = true

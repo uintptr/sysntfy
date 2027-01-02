@@ -141,9 +141,14 @@ main() {
         '') echo "Add $bin to your PATH to start it by name." ;;
         *) echo "Your PATH has another ntfy first: $found" ;;
     esac
-    settings=${XDG_CONFIG_HOME:-$HOME/.config}/ntfy/cli.toml
-    [ -e "$settings" ] ||
-        echo "Tell ntfy about your server: put server = \"https://...\" in $settings"
+    if [ "$system" = Darwin ]; then
+        settings="$HOME/Library/Application Support/sysntfy"
+    else
+        settings=${XDG_CONFIG_HOME:-$HOME/.config}/sysntfy
+    fi
+    # Without its own settings, ntfy uses the server of the app, which had config.toml before.
+    [ -e "$settings/cli.toml" ] || [ -e "$settings/config.json" ] || [ -e "$settings/config.toml" ] ||
+        echo "Tell ntfy about your server: put server = \"https://...\" in $settings/cli.toml"
 }
 
 main "$@"

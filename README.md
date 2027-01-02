@@ -244,14 +244,16 @@ ntfy icon delete builds
 
 `ntfy --help`, and for example `ntfy ask --help`, have all the options.
 
-`ntfy` reads the server, and the topic to use when none is given, from `~/.config/ntfy/cli.toml`:
+`ntfy` uses the first server in the settings of the app, with its access token. For another server, or
+for a topic to use when none is given, write a file `cli.toml` in the same directory, which is
+`~/.config/sysntfy` on Linux and `~/Library/Application Support/sysntfy` on a Mac:
 
 ```toml
 server = "https://ntfy.example.com"
 topic = "builds"
 ```
 
-If the server needs an access token, put it in the environment variable `NTFY_TOKEN`.
+If a server from this file needs an access token, put it in the environment variable `NTFY_TOKEN`.
 
 To build the program yourself, `cargo install --path src/bin/ntfy` needs only Rust. For another computer with
 Linux, [cross](https://github.com/cross-rs/cross) makes a program that runs on any distribution:

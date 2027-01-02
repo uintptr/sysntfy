@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "build-info"
-version = "1.0.20"
+version = "1.0.21"
 
 [[package]]
 name = "bumpalo"
@@ -2072,11 +2072,12 @@ checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
 name = "ntfy"
-version = "1.0.20"
+version = "1.0.21"
 dependencies = [
  "anyhow",
  "build-info",
  "clap",
+ "directories",
  "indicatif",
  "jiff",
  "secrecy",
@@ -2091,7 +2092,7 @@ dependencies = [
 
 [[package]]
 name = "ntfy-server"
-version = "1.0.20"
+version = "1.0.21"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -3491,7 +3492,7 @@ dependencies = [
 
 [[package]]
 name = "sysntfy"
-version = "1.0.20"
+version = "1.0.21"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
