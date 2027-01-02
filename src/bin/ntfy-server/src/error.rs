@@ -1,6 +1,6 @@
 //! Requests that fail, with the codes and texts that ntfy has for them.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, io};
 
 use serde::Serialize;
 use thiserror::Error;
@@ -17,6 +17,9 @@ pub enum RequestError {
     /// Something cannot be written as JSON, or what the database has is not JSON.
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+    /// The folder with the pictures of topics does not work.
+    #[error("cannot use the files in topic-icon-dir: {0}")]
+    Icons(#[source] io::Error),
 }
 
 /// What the client is told about a request that the server refuses.
@@ -100,10 +103,17 @@ pub const DEVICE_INVALID: Refusal = refusal(40072, "invalid request: device regi
 pub const QUESTION_INVALID: Refusal = refusal(40090, "invalid request: question invalid");
 /// The answer does not fit the question. [`Refusal::because`] says why.
 pub const ANSWER_INVALID: Refusal = refusal(40091, "invalid request: answer invalid");
+/// The picture for a topic is not one that all apps can show.
+pub const ICON_INVALID: Refusal = refusal(
+    40092,
+    "invalid picture: it must be a PNG or JPEG file with at most 1024 by 1024 pixels",
+);
 /// There is nothing at this address.
 pub const NOT_FOUND: Refusal = refusal(40401, "page not found");
 /// There is no such question.
 pub const QUESTION_NOT_FOUND: Refusal = refusal(40490, "question not found");
+/// The topic has no picture that could be deleted.
+pub const ICON_NOT_FOUND: Refusal = refusal(40491, "the topic has no picture");
 /// Someone else was faster.
 pub const QUESTION_ANSWERED: Refusal = refusal(40990, "conflict: question was already answered");
 /// The question was deleted or changed, or its time is over.
@@ -112,10 +122,17 @@ pub const QUESTION_CLOSED: Refusal = refusal(41090, "question is closed");
 pub const LENGTH_REQUIRED: Refusal = refusal(41101, "the request needs a Content-Length");
 /// The JSON in the body is too long.
 pub const JSON_TOO_LARGE: Refusal = refusal(41303, "JSON body too large");
+/// The file with the picture for a topic is too large.
+pub const ICON_TOO_LARGE: Refusal = refusal(41390, "the picture is larger than 1 MB");
 /// The request is not HTTP.
 pub const REQUEST_INVALID: Refusal = refusal(40000, "invalid request");
 /// It is the server's fault. The log says what happened.
 pub const INTERNAL: Refusal = refusal(50001, "internal server error");
+/// The folder for the pictures of topics is probably not writable. The log says more.
+pub const ICONS_FAILED: Refusal = refusal(
+    50090,
+    "the server cannot change the files in topic-icon-dir",
+);
 
 impl Refusal {
     /// The same refusal with the reason for it.

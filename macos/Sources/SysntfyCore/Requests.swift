@@ -17,6 +17,16 @@ enum ServerError: LocalizedError {
         }
     }
 
+    /// Whether the same request can work later, because it did not fail for what it asks for.
+    static func isTemporary(_ error: any Error) -> Bool {
+        switch error {
+        case status(let code): code == 408 || code == 429 || code >= 500
+        case denied, redirected: false
+        // The server cannot be reached.
+        default: true
+        }
+    }
+
     /// Throw an error unless the response reports success.
     static func check(_ response: URLResponse) throws {
         guard let response = response as? HTTPURLResponse else { return }
@@ -81,9 +91,9 @@ extension URLRequest {
     /// Asks the server to remove a message from all other devices.
     ///
     /// The server only passes the request on: its own copy stays until it expires.
-    init?(deleting message: Message, from server: Server) {
+    init?(_ deletion: Deletion, to server: Server) {
         guard let url = URL(string: server.address) else { return nil }
-        self.init(url: url.appending(components: message.topic, message.sequence))
+        self.init(url: url.appending(components: deletion.topic, deletion.sequence))
         httpMethod = "DELETE"
         authorize(with: server.token)
     }

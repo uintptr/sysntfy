@@ -24,8 +24,10 @@ const LAST_RETRY: Duration = Duration::from_secs(60);
 /// What the subscription reports to the session.
 #[derive(Debug, PartialEq)]
 pub enum StreamEvent {
-    /// The server is reachable. Repeated on every keepalive.
+    /// The server is reachable.
     Online,
+    /// It still is, and everything from before this moment has arrived. Repeated every minute or so.
+    CaughtUp,
     /// The connection failed; it is retried automatically.
     Offline(String),
     /// A message arrived.
@@ -94,7 +96,8 @@ where
     {
         for line in reader.lines() {
             match serde_json::from_str(&line?) {
-                Ok(Event::Open | Event::Keepalive) => self.report(StreamEvent::Online)?,
+                Ok(Event::Open) => self.report(StreamEvent::Online)?,
+                Ok(Event::Keepalive) => self.report(StreamEvent::CaughtUp)?,
                 Ok(Event::Message(message)) => {
                     self.since = Some(message.id.clone());
                     self.report(StreamEvent::Message(message))?;
@@ -243,7 +246,7 @@ mod tests {
         assert!(matches!(
             reported.as_slice(),
             [
-                StreamEvent::Online,
+                StreamEvent::CaughtUp,
                 StreamEvent::Message(_),
                 StreamEvent::Deletion(_),
                 StreamEvent::Reading(_)

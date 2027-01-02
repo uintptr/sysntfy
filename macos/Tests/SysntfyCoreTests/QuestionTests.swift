@@ -199,6 +199,7 @@ private func push(topic: String, of settings: Configuration) -> PushPayload {
             let payload = push(topic: "cron", of: settings)
 
             #expect(await session.answer(payload, with: Answer(text: "Later")) == nil)
+            await session.finish()
             #expect(session.answerStatus("q") == .sent)
 
             session.receive(.message(try message(Line.question())))

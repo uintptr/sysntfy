@@ -1,5 +1,7 @@
+import Intents
 import OSLog
 import SysntfyCore
+import UIKit
 import UserNotifications
 
 /// iOS starts this for every notification from the server, before it is shown, even if the app is
@@ -48,9 +50,17 @@ final class NotificationService: UNNotificationServiceExtension {
             } catch {
                 Self.logger.error("no message: \(error.localizedDescription)")
             }
-            var category: String?
-            if let question = message?.question, question.isOpen(at: .now) {
-                category = await QuestionCategories.add(question)
+            if let message {
+                var category: String?
+                if let question = message.question, question.isOpen(at: .now) {
+                    category = await QuestionCategories.add(question)
+                }
+                // Before the icon, for which there may not be enough time.
+                notification.add(message, category: category)
+            }
+            var icon: CGImage?
+            if let url = message?.iconURL {
+                icon = await ImageLoader.icon(at: url)
             }
             if payload.isOnlyRemoval {
                 // If iOS stopped the extension too early, there is still an older one.
@@ -59,7 +69,7 @@ final class NotificationService: UNNotificationServiceExtension {
             // iOS may stop the extension as soon as the notification is shown.
             let (count, isDone) = (payload.removals.count, await isRemoved)
             Self.logger.info("removed \(count) notifications: \(isDone)")
-            if notification.finish(with: message, category: category) {
+            if notification.finish(icon: icon) {
                 // The extension cannot hold a notification back, only take it away afterwards. If
                 // iOS stops it before that, the notification stays, but without a sound.
                 await UNUserNotificationCenter.current().removeOnceShown(id)
@@ -69,7 +79,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
     /// The time is over.
     override func serviceExtensionTimeWillExpire() {
-        notification?.finish(with: nil)
+        notification?.finish()
     }
 }
 
@@ -116,34 +126,61 @@ private final class PendingNotification: Sendable {
         content.interruptionLevel = .passive
     }
 
-    /// Show the message, or else what is known without it.
+    /// Add what the message says, unless the notification is already shown.
     ///
     /// - Parameters:
     ///   - message: The message
     ///   - category: Decides which buttons the notification has
+    func add(_ message: Message, category: String?) {
+        state.withLockUnchecked { state in
+            guard let content = state?.content else { return }
+            let (emoji, title) = message.heading
+            content.title = [emoji, title].compactMap(\.self).joined(separator: " ")
+            content.body = message.text
+            content.categoryIdentifier = category ?? ""
+            content.userInfo[NotificationKey.link] = message.link?.absoluteString
+        }
+    }
+
+    /// Show the message, or else what is known without it.
+    ///
+    /// - Parameter icon: The icon of the message
     /// - Returns: Whether it has to go away again. Its message was already read or deleted, or it
     ///   is not about a message
     @discardableResult
-    func finish(with message: Message?, category: String? = nil) -> Bool {
+    func finish(icon: CGImage? = nil) -> Bool {
         let state = state.withLockUnchecked { state in
             defer { state = nil }
             return state
         }
         guard let state else { return false }
-        if let message {
-            let (emoji, title) = message.heading
-            state.content.title = [emoji, title].compactMap(\.self).joined(separator: " ")
-            state.content.body = message.text
-            state.content.categoryIdentifier = category ?? ""
-            state.content.userInfo[NotificationKey.link] = message.link?.absoluteString
-        }
         // Only now, because another notification may have been faster.
         let (number, isDone) = state.count()
         state.content.badge = number.map { $0 as NSNumber }
         if isDone {
             Self.silence(state.content)
         }
-        state.show(state.content)
+        state.show(icon.map(state.content.showing) ?? state.content)
         return isDone
+    }
+}
+
+extension UNNotificationContent {
+    /// The same notification with a picture where the icon of the app would be, which is then small
+    /// in its corner.
+    ///
+    /// iOS only does this for a message from a person, so the topic becomes one.
+    fileprivate func showing(_ icon: CGImage) -> UNNotificationContent {
+        let topic = PushPayload(userInfo).topicHash ?? ""
+        let sender = INPerson(
+            personHandle: INPersonHandle(value: topic, type: .unknown), nameComponents: nil,
+            displayName: title, image: UIImage(cgImage: icon).pngData().map(INImage.init),
+            contactIdentifier: nil, customIdentifier: nil)
+        let message = INSendMessageIntent(
+            recipients: nil, outgoingMessageType: .outgoingMessageText, content: body,
+            speakableGroupName: nil, conversationIdentifier: topic, serviceName: nil,
+            sender: sender, attachments: nil)
+        // This fails if the app does not have the permission "Communication Notifications".
+        return (try? updating(from: message)) ?? self
     }
 }

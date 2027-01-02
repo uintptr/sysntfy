@@ -7,6 +7,7 @@
 mod actions;
 mod clock;
 mod config;
+mod deletions;
 mod images;
 mod message;
 mod old_config;

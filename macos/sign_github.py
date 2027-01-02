@@ -132,8 +132,9 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        tag = args.tag or find_draft()
+        # First, because this unlocks the keychain, where `gh` also has its login.
         certificate = find_certificate()
+        tag = args.tag or find_draft()
         print(f"Signing {tag}", flush=True)
 
         with tempfile.TemporaryDirectory() as directory:

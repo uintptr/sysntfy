@@ -11,6 +11,9 @@ func sample(_ id: String, time: Int = Int(Date.now.timeIntervalSince1970), prior
     Message(id: id, time: time, topic: "cron", text: "body", priority: priority)
 }
 
+/// A reply that says yes, without a body.
+let accepted = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+
 /// Quiet hours from 18:00 to 9:00, and all day on some days.
 func quietHours(from start: Int = 18 * 60, to end: Int = 9 * 60, days: Set<Int> = [1, 7])
     -> QuietHours

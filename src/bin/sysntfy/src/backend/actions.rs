@@ -9,24 +9,13 @@ use std::{
 
 use ureq::{Agent, http::Request};
 
-use super::{
-    config::Server,
-    message::{HttpAction, Message},
-};
+use super::message::HttpAction;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a whole request can take.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// A button of a message that sends a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RequestButton {
-    /// Answer button at this position.
-    Answer(usize),
-    /// The trash can.
-    Trash,
-}
-
-/// Identifies a button: the message identifier and which of its buttons it is.
-pub type ActionKey = (String, RequestButton);
+/// Identifies a button: the message identifier and the position of the button.
+pub type ActionKey = (String, usize);
 
 /// Progress of a button's request.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,7 +52,8 @@ fn send(agent: &Agent, action: HttpAction) -> Result<(), ureq::Error> {
     Ok(())
 }
 
-fn describe(error: &ureq::Error) -> String {
+/// Explain to the user why a request failed.
+pub fn describe(error: &ureq::Error) -> String {
     match error {
         ureq::Error::StatusCode(401 | 403) => format!("access denied ({error})"),
         other => other.to_string(),
@@ -117,54 +107,6 @@ impl ActionRunner {
         self.statuses.insert(key, status);
     }
 
-    /// Ask the server to remove a message from all other devices.
-    ///
-    /// The server only passes the request on: its own copy stays until it expires.
-    ///
-    /// # Arguments
-    ///
-    /// * `server` - Server to contact, with the token to use
-    /// * `message` - Message to remove
-    /// * `wake` - Called when the outcome is known
-    pub fn delete<F>(&mut self, server: &Server, message: &Message, wake: F)
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        let request = HttpAction {
-            label: String::new(),
-            url: format!(
-                "{}/{}/{}",
-                server.address,
-                message.topic,
-                message.sequence()
-            ),
-            method: "DELETE".to_owned(),
-            headers: server
-                .authorization()
-                .map(|value| ("Authorization".to_owned(), value))
-                .into_iter()
-                .collect(),
-            body: String::new(),
-        };
-        self.run((message.id.clone(), RequestButton::Trash), request, wake);
-    }
-
-    /// Why a recent deletion did not reach the server, if one failed.
-    pub fn failed_deletion(&self) -> Option<&str> {
-        self.statuses
-            .iter()
-            .find_map(|((_, button), status)| match (button, status) {
-                (RequestButton::Trash, ActionStatus::Failed(reason)) => Some(reason.as_str()),
-                _ => None,
-            })
-    }
-
-    /// Forget the outcome of earlier deletions, once the user has seen it.
-    pub fn forget_deletions(&mut self) {
-        self.statuses
-            .retain(|(_, button), _| *button != RequestButton::Trash);
-    }
-
     /// Collect finished requests. Call once per frame.
     pub fn poll(&mut self) {
         self.statuses.extend(self.results.try_iter());
@@ -177,20 +119,16 @@ impl ActionRunner {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::{
         io::{Read, Write},
         net::TcpListener,
     };
 
     use super::*;
-    use crate::backend::{
-        config::tests::{line, server},
-        message::tests::sample,
-    };
 
     /// Accept one request, reply with `status_line`, and return the server's URL and the request.
-    fn serve(body: &str, status_line: &'static str) -> (String, thread::JoinHandle<String>) {
+    pub fn serve(body: &str, status_line: &'static str) -> (String, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let expected_end = format!("\r\n\r\n{body}");
@@ -222,7 +160,7 @@ mod tests {
             headers: [("X-Test".to_owned(), "1".to_owned())].into(),
             body: body.to_owned(),
         };
-        let key = ("m1".to_owned(), RequestButton::Answer(0));
+        let key = ("m1".to_owned(), 0);
         let (done, finished) = mpsc::channel();
         let mut runner = ActionRunner::new();
 
@@ -232,57 +170,6 @@ mod tests {
         runner.poll();
 
         (server.join().unwrap(), runner.status(&key).unwrap().clone())
-    }
-
-    /// Delete a message on a local server that replies with `status_line`.
-    fn delete(message: &Message, status_line: &'static str) -> (String, ActionRunner) {
-        let (url, request) = serve("", status_line);
-        let server = server(&url, &[line("cron")], "tk_test");
-        let (done, finished) = mpsc::channel();
-        let mut runner = ActionRunner::new();
-
-        runner.delete(&server, message, move || done.send(()).unwrap());
-        finished.recv().unwrap();
-        runner.poll();
-
-        (request.join().unwrap(), runner)
-    }
-
-    #[test]
-    fn deletes_a_message_with_the_token() {
-        let (request, runner) = delete(&sample("m1", 1, 3), "200 OK");
-
-        assert!(request.starts_with("DELETE /cron/m1 "));
-        assert!(
-            request
-                .to_lowercase()
-                .contains("authorization: bearer tk_test")
-        );
-        assert_eq!(runner.failed_deletion(), None);
-    }
-
-    #[test]
-    fn deletes_all_updates_of_a_message() {
-        let update = Message {
-            sequence_id: Some("backup".to_owned()),
-            ..sample("m2", 1, 3)
-        };
-
-        assert!(
-            delete(&update, "200 OK")
-                .0
-                .starts_with("DELETE /cron/backup ")
-        );
-    }
-
-    #[test]
-    fn reports_a_refused_deletion_until_it_is_forgotten() {
-        let (_, mut runner) = delete(&sample("m1", 1, 3), "403 Forbidden");
-        assert!(runner.failed_deletion().unwrap().contains("access denied"));
-
-        runner.forget_deletions();
-
-        assert_eq!(runner.failed_deletion(), None);
     }
 
     #[test]

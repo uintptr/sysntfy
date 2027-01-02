@@ -13,6 +13,10 @@ struct HistoryView: View {
                 ForEach(problems, id: \.self) { problem in
                     Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 }
+                if session.hasWaitingDeletions {
+                    Label(Session.waitingDeletionsText, systemImage: "clock")
+                        .foregroundStyle(.secondary)
+                }
                 ForEach(session.messages) { stored in
                     MessageRow(session: session, stored: stored)
                         .swipeActions {

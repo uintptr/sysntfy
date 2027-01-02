@@ -98,4 +98,14 @@ private func png(_ width: Int, _ height: Int) throws -> Data {
             #expect(try await server.requests.first(1)[0].hasPrefix("GET /icon "))
         }
     }
+
+    @Test(arguments: [(400, 200, 180), (1025, 1, nil)])
+    func notificationsOnlyGetSmallIcons(width: Int, height: Int, newWidth: Int?) async throws {
+        let picture = try png(width, height)
+        let server = try await LocalServer(
+            reply: "HTTP/1.1 200 OK\r\nContent-Length: \(picture.count)\r\n\r\n", body: picture)
+        let url = try #require(URL(string: "\(server.address)/icon"))
+
+        #expect(await ImageLoader.icon(at: url)?.width == newWidth)
+    }
 }

@@ -15,7 +15,7 @@ use httparse::Status;
 use reqwest::StatusCode;
 
 use crate::{
-    api::{Api, Reply, Stream},
+    api::{Api, Reply, Stream, body_limit},
     error::{self, Refusal},
     event::{Event, Kind, to_line},
     request::Request,
@@ -28,8 +28,6 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(45);
 /// Longest start of a request, up to the empty line.
 const HEAD_LIMIT: usize = 32 * 1024;
 const HEADER_LIMIT: usize = 100;
-/// How much of a body is kept. No request may have as much.
-const BODY_LIMIT: usize = 64 * 1024;
 /// How much of a body that is too long is received and ignored, so that the client gets the refusal.
 const IGNORE_LIMIT: u64 = 16 * 1024 * 1024;
 const JSON_LINES: &str = "application/x-ndjson; charset=utf-8";
@@ -135,7 +133,7 @@ fn read_request(connection: &mut TcpStream) -> Result<Head, ReadError> {
         connection.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
     }
     let mut body = received.split_off(length);
-    let wanted = head.body_length.min(BODY_LIMIT);
+    let wanted = head.body_length.min(body_limit(&head.request));
     let missing = wanted.saturating_sub(body.len());
     let mut rest = connection.take(u64::try_from(missing).unwrap_or(u64::MAX));
     if rest.read_to_end(&mut body)? < missing {
@@ -161,15 +159,15 @@ fn response_head(status: u16, content_type: &str, others: &str) -> String {
 fn send(
     connection: &mut TcpStream,
     method: &str,
-    (status, content_type, body): (u16, &str, &str),
+    (status, content_type, body): (u16, &str, &[u8]),
 ) -> io::Result<()> {
     let length = format!("Content-Length: {}\r\n", body.len());
-    let mut response = response_head(status, content_type, &length);
+    let mut response = response_head(status, content_type, &length).into_bytes();
     // The response to a HEAD only says how long the body would be.
     if method != "HEAD" {
-        response.push_str(body);
+        response.extend_from_slice(body);
     }
-    connection.write_all(response.as_bytes())
+    connection.write_all(&response)
 }
 
 /// Send events until the client leaves, or is too slow.
@@ -230,23 +228,26 @@ fn handle(mut connection: TcpStream, api: &Api) -> io::Result<()> {
             let Reply::Json(status, body) = Reply::from(refusal) else {
                 return Ok(());
             };
-            send(&mut connection, "", (status, "application/json", &body))?;
+            let response = (status, "application/json", body.as_bytes());
+            send(&mut connection, "", response)?;
             return close(&mut connection);
         }
     };
     let method = head.request.method.clone();
     match api.reply(head.request) {
         Reply::Json(status, body) => {
-            send(
-                &mut connection,
-                &method,
-                (status, "application/json", &body),
-            )?;
+            let response = (status, "application/json", body.as_bytes());
+            send(&mut connection, &method, response)?;
         }
-        Reply::Lines(body) => send(&mut connection, &method, (200, JSON_LINES, &body))?,
+        Reply::Lines(body) => {
+            send(&mut connection, &method, (200, JSON_LINES, body.as_bytes()))?;
+        }
         Reply::Text(body) => {
-            let content_type = "text/plain; charset=utf-8";
-            send(&mut connection, &method, (200, content_type, &body))?;
+            let response = (200, "text/plain; charset=utf-8", body.as_bytes());
+            send(&mut connection, &method, response)?;
+        }
+        Reply::File(content_type, content) => {
+            send(&mut connection, &method, (200, content_type, &content))?;
         }
         Reply::Stream(stream) => send_stream(&mut connection, &stream, head.has_chunks)?,
     }
@@ -284,8 +285,13 @@ mod tests {
     use crate::{
         devices::Devices,
         hub::{Hub, Outlets},
+        icons::{
+            Icons, SIZE_LIMIT,
+            tests::{Folder, picture},
+        },
         store::Store,
     };
+    use image::ImageFormat;
     use std::{
         io::{BufRead, BufReader},
         net::SocketAddr,
@@ -293,8 +299,12 @@ mod tests {
 
     /// Start a server on a free port.
     fn start() -> SocketAddr {
+        start_with(None)
+    }
+
+    fn start_with(icons: Option<Icons>) -> SocketAddr {
         let hub = Hub::new(Store::in_memory(), 1000, Outlets::default()).unwrap();
-        let api = Arc::new(Api::new(hub, Some(Arc::new(Devices::in_memory()))));
+        let api = Arc::new(Api::new(hub, Some(Arc::new(Devices::in_memory())), icons));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || serve(&listener, &api));
@@ -303,11 +313,15 @@ mod tests {
 
     /// Send a request, and get the whole response.
     fn exchange(address: SocketAddr, request: &[u8]) -> String {
+        String::from_utf8(exchange_bytes(address, request)).unwrap()
+    }
+
+    fn exchange_bytes(address: SocketAddr, request: &[u8]) -> Vec<u8> {
         let mut connection = TcpStream::connect(address).unwrap();
         connection.write_all(request).unwrap();
         let mut response = Vec::new();
         connection.read_to_end(&mut response).unwrap();
-        String::from_utf8(response).unwrap()
+        response
     }
 
     #[test]
@@ -377,6 +391,31 @@ mod tests {
         let response = exchange(start(), &request);
 
         assert!(response.contains("\"code\":40014"), "{response}");
+    }
+
+    #[test]
+    fn pictures_can_be_larger_than_other_bodies() {
+        let folder = Folder::new("http");
+        let address = start_with(Some(folder.icons()));
+        let upload = |picture: &[u8]| {
+            let length = picture.len();
+            let head = format!("PUT /v1/icons/cron HTTP/1.1\r\nContent-Length: {length}\r\n\r\n");
+            exchange(address, &[head.as_bytes(), picture].concat())
+        };
+        let mut largest = picture(ImageFormat::Png, 1, 1);
+        // What comes after the end of a picture does not matter.
+        largest.resize(SIZE_LIMIT, 0);
+
+        let response = upload(&largest);
+        let refusal = upload(&[largest.as_slice(), b"x"].concat());
+
+        assert!(response.contains("/icons/cron.png?v="), "{response}");
+        assert!(refusal.contains("\"code\":41390"), "{refusal}");
+        let response = exchange_bytes(address, b"GET /icons/cron.png HTTP/1.1\r\n\r\n");
+        let head = response.strip_suffix(largest.as_slice()).unwrap();
+        let head = str::from_utf8(head).unwrap();
+        assert!(head.contains("Content-Type: image/png\r\n"), "{head}");
+        assert!(head.contains("Content-Length: 1048576\r\n"), "{head}");
     }
 
     #[test]

@@ -80,6 +80,8 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
                 await showAgain(
                     request, because: error.canRetry && isDone == true ? .closed : error)
             }
+            // Last, because it can take longer than iOS waits, if a deletion is tried again.
+            await model.finish()
             // iOS may stop the app after this.
             done()
         }
@@ -88,15 +90,22 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
     /// iOS took the notification away when the user answered. If the answer did not count, show it
     /// again with the reason, and with the buttons if trying once more can help.
     private func showAgain(_ request: UNNotificationRequest, because error: AnswerError) async {
-        guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
-            return
-        }
+        let old = request.content
+        // Not a copy: if the notification has the icon of its message, iOS leaves out the subtitle.
+        // Without the number for the app's icon, which is from when the message arrived.
+        let content = UNMutableNotificationContent()
+        content.title = old.title
         content.subtitle = error.localizedDescription
-        // The number is from when the message arrived.
-        content.badge = nil
+        content.body = old.body
+        content.sound = old.sound
+        content.interruptionLevel = old.interruptionLevel
+        content.relevanceScore = old.relevanceScore
+        content.threadIdentifier = old.threadIdentifier
+        content.userInfo = old.userInfo
         var identifier = request.identifier
-        if !error.canRetry {
-            content.categoryIdentifier = ""
+        if error.canRetry {
+            content.categoryIdentifier = old.categoryIdentifier
+        } else {
             // The server is about to take the notification of the question away.
             identifier = NotificationID.closed
         }

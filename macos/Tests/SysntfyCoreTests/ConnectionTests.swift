@@ -6,7 +6,6 @@ import Testing
 private let message = #"{"id":"m1","time":5,"event":"message","topic":"cron"}"#
 private let deletion =
     #"{"id":"d1","sequence_id":"m1","time":5,"event":"message_delete","topic":"cron"}"#
-private let accepted = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
 
 private func stream(_ server: String) throws -> MessageStream {
     var stream = MessageStream(
@@ -95,7 +94,8 @@ private func stream(_ server: String) throws -> MessageStream {
         update.sequenceID = "backup"
 
         for message in [sample("m1"), update] {
-            try await #require(URLRequest(deleting: message, from: settings)).send()
+            try await #require(URLRequest(Deletion(message, from: settings.id), to: settings))
+                .send()
         }
 
         let requests = try await server.requests.first(2)

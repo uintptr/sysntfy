@@ -15,11 +15,14 @@ struct HistoryView: View {
                 FittingHeight(max: 620) { list }
             }
             // Below the list, so that the "Delete" buttons stay under the mouse when it appears.
-            if let reason = session.failedDeletion {
-                Text("Deleted on this Mac only. \(reason)")
-                    .foregroundStyle(.red)
-                    .padding(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
+            Group {
+                if let reason = session.failedDeletion {
+                    Text("Deleted on this Mac only. \(reason)").foregroundStyle(.red)
+                } else if session.hasWaitingDeletions {
+                    Text(Session.waitingDeletionsText).foregroundStyle(.secondary)
+                }
             }
+            .padding(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
         }
         .frame(width: 420)
     }

@@ -1,18 +1,19 @@
 //! The state of the program and its rules, as seen by a user interface.
 
-use std::{fmt::Display, path::PathBuf, sync::Arc, sync::mpsc::Receiver};
+use std::{fmt::Display, path::PathBuf, sync::Arc, sync::mpsc::Receiver, time::Duration};
 
 use anyhow::{Context, Result};
 use image::RgbaImage;
 use jiff::ZonedDateTime;
 
 use super::{
-    actions::{ActionRunner, ActionStatus, RequestButton},
+    actions::{ActionRunner, ActionStatus},
     clock,
     config::{Config, Server, ServerId},
+    deletions::{self, DeletionSender, Occasion, Outcome, Report},
     images::ImageLoader,
     quiet_hours::QuietPeriods,
-    store::{Store, StoredMessage, Unread},
+    store::{Deletion, Store, StoredMessage, Unread, Waiting},
     stream::{self, StreamEvent},
 };
 
@@ -66,6 +67,12 @@ pub struct Session {
     limit: u32,
     quiet_periods: QuietPeriods,
     actions: ActionRunner,
+    deletions: DeletionSender,
+    /// The pauses before new attempts to send a deletion, which tests replace.
+    pauses: &'static [Duration],
+    /// Why a server refused the last deletion, if it did.
+    failed_deletion: Option<String>,
+    has_waiting_deletions: bool,
     /// The clock, which tests replace.
     now: fn() -> ZonedDateTime,
 }
@@ -111,6 +118,10 @@ impl Session {
             limit: 0,
             quiet_periods: QuietPeriods::new(),
             actions: ActionRunner::new(),
+            deletions: DeletionSender::new(),
+            pauses: deletions::PAUSES,
+            failed_deletion: None,
+            has_waiting_deletions: false,
             now: ZonedDateTime::now,
         };
         session.subscribe()?;
@@ -161,6 +172,87 @@ impl Session {
         if let Some(messages) = logged(self.store.recent(self.limit, &self.quiet_periods)) {
             self.messages = messages;
         }
+        if let Some(deletions) = logged(self.store.deletions(Waiting::Failed)) {
+            // Without topics, there is no connection that says when the server can be reached.
+            self.has_waiting_deletions = deletions.iter().any(|deletion| {
+                let server = self.config.server(&deletion.server);
+                server.is_some_and(|server| !server.topics.is_empty())
+            });
+        }
+    }
+
+    /// The Unix time in seconds.
+    fn time(&self) -> i64 {
+        (self.now)().timestamp().as_second()
+    }
+
+    /// Send a deletion, if its server is still in the settings.
+    fn send_deletion(&mut self, deletion: Deletion, occasion: Occasion) {
+        let wake = self.waker();
+        if let Some(server) = self.config.server(&deletion.server) {
+            self.deletions.send(server, deletion, occasion, wake);
+        }
+    }
+
+    /// Send the next deletion that is waiting for a server.
+    ///
+    /// This is only right after everything has arrived from the server. Otherwise, it could delete a
+    /// newer update of a message, which would have made the program forget the deletion.
+    fn send_next_deletion(&mut self, server: &ServerId) {
+        let next = logged(self.store.deletions(Waiting::All)).and_then(|deletions| {
+            deletions
+                .into_iter()
+                .find(|deletion| deletion.server == *server && !self.deletions.is_sending(deletion))
+        });
+        if let Some(next) = next {
+            self.send_deletion(next, Occasion::CaughtUp);
+        }
+    }
+
+    /// Process what happened with a deletion.
+    fn handle_deletion(&mut self, report: Report) {
+        let Report {
+            deletion,
+            occasion,
+            outcome,
+        } = report;
+        match outcome {
+            Outcome::Sent | Outcome::Refused(_) => {
+                if let Outcome::Refused(reason) = outcome {
+                    self.failed_deletion = Some(reason);
+                }
+                // If it cannot be forgotten, going on would send it again forever.
+                if logged(self.store.forget(&deletion)).is_some() && occasion == Occasion::CaughtUp
+                {
+                    self.send_next_deletion(&deletion.server);
+                }
+            }
+            Outcome::Unreachable => {
+                logged(self.store.mark_failed(&deletion));
+                if let Occasion::New {
+                    at,
+                    pauses: [pause, pauses @ ..],
+                } = occasion
+                {
+                    let wake = self.waker();
+                    self.deletions
+                        .wait(*pause, deletion, Occasion::New { at, pauses }, wake);
+                }
+            }
+            Outcome::Due => {
+                if let Occasion::New { at, .. } = occasion
+                    && self.time().saturating_sub(at) >= deletions::RETRY_TIME
+                {
+                    // It waits for the connection, which first gets what was missed.
+                    return;
+                }
+                // A newer update of the message ends this.
+                let waiting = logged(self.store.deletions(Waiting::All)).unwrap_or_default();
+                if waiting.contains(&deletion) {
+                    self.send_deletion(deletion, occasion);
+                }
+            }
+        }
     }
 
     fn loaded(&self, id: &str) -> Option<&StoredMessage> {
@@ -171,12 +263,17 @@ impl Session {
     pub fn poll(&mut self) {
         self.actions.poll();
         let mut changed = false;
+        let mut caught_up = Vec::new();
         for connection in &mut self.connections {
             let server = &connection.server;
             for event in connection.events.try_iter() {
                 changed = true;
                 match event {
                     StreamEvent::Online => connection.status = ConnectionStatus::Online,
+                    StreamEvent::CaughtUp => {
+                        connection.status = ConnectionStatus::Online;
+                        caught_up.push(server.clone());
+                    }
                     StreamEvent::Offline(reason) => {
                         connection.status = ConnectionStatus::Offline(reason);
                     }
@@ -197,6 +294,14 @@ impl Session {
                     }
                 }
             }
+        }
+        // After the messages, because a newer update ends a deletion.
+        while let Some(report) = self.deletions.next_report() {
+            self.handle_deletion(report);
+            changed = true;
+        }
+        for server in caught_up {
+            self.send_next_deletion(&server);
         }
         if changed {
             self.refresh();
@@ -280,11 +385,11 @@ impl Session {
         self.refresh();
     }
 
-    /// Free the loaded messages, and forget the failed deletion that the user has now seen.
+    /// Free the loaded messages, and forget the refused deletion that the user has now seen.
     pub fn unload_history(&mut self) {
         self.limit = 0;
         self.messages = Vec::new();
-        self.actions.forget_deletions();
+        self.failed_deletion = None;
     }
 
     /// Mark one message as read.
@@ -305,7 +410,8 @@ impl Session {
     /// Delete a loaded message here at once, and on the user's other devices in the background.
     ///
     /// This includes the other updates of the message, because the server deletes them together. If
-    /// the server is not in the settings anymore, the message is only deleted here.
+    /// the server cannot be reached, it gets this later, even after a restart. If it is not in the
+    /// settings anymore, the message is only deleted here.
     pub fn delete<S>(&mut self, id: S)
     where
         S: AsRef<str>,
@@ -316,18 +422,27 @@ impl Session {
         else {
             return;
         };
-        let wake = self.waker();
-        self.actions.forget_deletions();
-        if let Some(server) = self.config.server(&server) {
-            self.actions.delete(server, &message, wake);
+        self.failed_deletion = None;
+        if self.config.server(&server).is_some() {
+            let deletion = Deletion::new(&server, &message);
+            let at = self.time();
+            logged(self.store.remember(&deletion, at));
+            self.deletions.repeat(&deletion);
+            let pauses = self.pauses;
+            self.send_deletion(deletion, Occasion::New { at, pauses });
         }
         logged(self.store.delete(&server, &message));
         self.refresh();
     }
 
-    /// Why the last deletion did not reach the server, if it failed.
+    /// Why a server refused the last deletion, if it did.
     pub fn failed_deletion(&self) -> Option<&str> {
-        self.actions.failed_deletion()
+        self.failed_deletion.as_deref()
+    }
+
+    /// Whether a deletion could not be sent yet, because its server cannot be reached.
+    pub fn has_waiting_deletions(&self) -> bool {
+        self.has_waiting_deletions
     }
 
     /// Send the request behind a [`MessageButton::Send`] in the background.
@@ -349,7 +464,7 @@ impl Session {
             .loaded(id)
             .and_then(|stored| stored.message.request(index));
         if let Some(request) = request.cloned() {
-            let key = (id.to_owned(), RequestButton::Answer(index));
+            let key = (id.to_owned(), index);
             let wake = self.waker();
             self.actions.run(key, request, wake);
         }
@@ -361,7 +476,7 @@ impl Session {
     where
         S: AsRef<str>,
     {
-        let key = (id.as_ref().to_owned(), RequestButton::Answer(index));
+        let key = (id.as_ref().to_owned(), index);
         self.actions.status(&key)
     }
 
@@ -386,7 +501,14 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use std::{env, fs, net::TcpListener, process, sync::mpsc};
+    use std::{
+        env, fs,
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        process,
+        sync::mpsc,
+        thread::{self, JoinHandle},
+    };
 
     use jiff::{civil, tz::TimeZone};
 
@@ -451,6 +573,36 @@ mod tests {
     fn dead_server() -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    /// Start a server that gives each request the next of these replies.
+    ///
+    /// Returns its address, and a thread that ends with the paths after the last one.
+    fn serve(replies: &'static [&'static str]) -> (String, JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let paths = thread::spawn(move || {
+            let answer = |reply: &&str| {
+                let (mut socket, _) = listener.accept().unwrap();
+                let lines = BufReader::new(socket.try_clone().unwrap()).lines();
+                let head: Vec<String> = lines
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                let end = "Connection: close\r\nContent-Length: 0\r\n\r\n";
+                write!(socket, "HTTP/1.1 {reply}\r\n{end}").unwrap();
+                let path = head.first().unwrap().split(' ').nth(1);
+                path.unwrap().to_owned()
+            };
+            replies.iter().map(answer).collect()
+        });
+        (address, paths)
+    }
+
+    /// Wait for one thing that happens in the background, and process it.
+    fn settle(session: &mut Session, wakes: &Receiver<()>) {
+        wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+        session.poll();
     }
 
     fn ids(session: &Session) -> Vec<&str> {
@@ -559,7 +711,7 @@ mod tests {
     #[test]
     fn deletion_is_immediate_here_even_if_the_server_is_unreachable() {
         let (mut session, wakes) = session();
-        first_server(&mut session).address = dead_server();
+        session.config = config(&[&dead_server()]);
         session.load_history();
         receive(&mut session, [message("a"), message("b")]);
 
@@ -568,10 +720,214 @@ mod tests {
         assert_eq!(session.unread().count, 1);
         assert_eq!(session.failed_deletion(), None);
 
-        wakes.recv().unwrap();
-        session.poll();
-        assert!(session.failed_deletion().is_some());
+        settle(&mut session, &wakes);
+        assert!(session.has_waiting_deletions());
+        assert_eq!(session.failed_deletion(), None);
+    }
 
+    /// For example, the computer changes to another network.
+    #[test]
+    fn deletion_is_tried_again_after_a_moment() {
+        // A constant exists as long as the program.
+        const PAUSES: &[Duration] = &[Duration::from_millis(1), Duration::from_millis(1)];
+        let (mut session, wakes) = session();
+        session.pauses = PAUSES;
+        let (address, requests) = serve(&["502 Bad Gateway", "502 Bad Gateway", "200 OK"]);
+        session.config = config(&[&address]);
+        session.load_history();
+        receive(&mut session, [message("a")]);
+
+        session.delete("a");
+        // Three attempts, and the pauses between them.
+        for _ in 0..5 {
+            settle(&mut session, &wakes);
+        }
+
+        assert!(!session.has_waiting_deletions());
+        assert_eq!(session.store.deletions(Waiting::All).unwrap(), []);
+        assert_eq!(requests.join().unwrap(), ["/cron/a"; 3]);
+    }
+
+    /// A session in which a deletion failed, and the pause before the next attempt is over.
+    fn session_with_due_deletion() -> (Session, Receiver<()>) {
+        const PAUSES: &[Duration] = &[Duration::from_millis(1)];
+        let (mut session, wakes) = session();
+        session.pauses = PAUSES;
+        session.config = config(&[&dead_server()]);
+        session.load_history();
+        receive(&mut session, [message("a")]);
+        session.delete("a");
+        settle(&mut session, &wakes);
+        wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+        (session, wakes)
+    }
+
+    /// A newer message that is an update of "a".
+    fn update(id: &str) -> Message {
+        Message {
+            sequence_id: Some("a".to_owned()),
+            ..sample(id, clock::now(), 3)
+        }
+    }
+
+    /// The computer slept during the pause, and may have missed a newer update.
+    #[test]
+    fn deletion_waits_for_the_connection_if_the_pause_was_too_long() {
+        let (mut session, wakes) = session_with_due_deletion();
+        session.now = || ZonedDateTime::now().saturating_add(jiff::Span::new().hours(1));
+
+        session.poll();
+
+        assert!(session.has_waiting_deletions());
+        let (address, requests) = serve(&["200 OK"]);
+        first_server(&mut session).address = address;
+        receive(&mut session, [StreamEvent::CaughtUp]);
+        settle(&mut session, &wakes);
+        assert!(!session.has_waiting_deletions());
+        assert_eq!(requests.join().unwrap(), ["/cron/a"]);
+    }
+
+    #[test]
+    fn newer_update_that_arrives_at_the_end_of_a_pause_is_not_deleted() {
+        let (mut session, _wakes) = session_with_due_deletion();
+        let newer = update("b");
+        let deletion = Deletion::new(&ServerId::default(), &newer);
+
+        receive(&mut session, [StreamEvent::Message(Box::new(newer))]);
+
+        assert!(!session.deletions.is_sending(&deletion));
+        assert!(!session.has_waiting_deletions());
+        assert_eq!(ids(&session), ["b"]);
+    }
+
+    /// The server may have got the newer update after the deletion of the older one.
+    #[test]
+    fn newer_update_that_is_deleted_during_a_deletion_is_sent_again() {
+        let (mut session, wakes) = session();
+        let (address, requests) = serve(&["200 OK", "200 OK"]);
+        session.config = config(&[&address]);
+        session.load_history();
+        receive(&mut session, [message("a")]);
+        session.delete("a");
+        wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The session does not know yet that the server has the deletion.
+        let server = ServerId::default();
+        session.store.insert(&server, &update("b")).unwrap();
+        session.refresh();
+
+        session.delete("b");
+        session.poll();
+        settle(&mut session, &wakes);
+
+        assert_eq!(session.store.deletions(Waiting::All).unwrap(), []);
+        assert_eq!(requests.join().unwrap(), ["/cron/a"; 2]);
+    }
+
+    #[test]
+    fn deletions_wait_until_everything_from_the_server_has_arrived() {
+        let (mut session, wakes) = session();
+        session.pauses = &[];
+        session.config = config(&[&dead_server()]);
+        session.load_history();
+        receive(&mut session, [message("a"), message("b"), message("c")]);
+        for id in ["a", "b"] {
+            session.delete(id);
+            settle(&mut session, &wakes);
+        }
+        let (address, requests) = serve(&["200 OK", "200 OK"]);
+        first_server(&mut session).address = address;
+
+        receive(&mut session, [StreamEvent::Online]);
+        assert!(wakes.try_recv().is_err());
+        assert!(session.has_waiting_deletions());
+        receive(&mut session, [StreamEvent::CaughtUp]);
+        for _ in 0..2 {
+            settle(&mut session, &wakes);
+        }
+
+        assert!(!session.has_waiting_deletions());
+        assert_eq!(requests.join().unwrap(), ["/cron/a", "/cron/b"]);
+    }
+
+    /// The server would delete them together, but the user has not seen the newer one.
+    #[test]
+    fn newer_update_of_the_message_ends_a_waiting_deletion() {
+        let (mut session, wakes) = session();
+        session.pauses = &[];
+        session.config = config(&[&dead_server()]);
+        session.load_history();
+        receive(&mut session, [message("a")]);
+        session.delete("a");
+        settle(&mut session, &wakes);
+
+        // The server can repeat the message itself.
+        receive(&mut session, [message("a")]);
+        assert!(session.has_waiting_deletions());
+        let update = StreamEvent::Message(Box::new(update("b")));
+        receive(&mut session, [update, StreamEvent::CaughtUp]);
+
+        assert!(!session.has_waiting_deletions());
+        assert_eq!(ids(&session), ["b"]);
+        assert!(wakes.try_recv().is_err());
+    }
+
+    /// Other devices may show it.
+    #[test]
+    fn newer_update_from_an_ignored_topic_also_ends_a_waiting_deletion() {
+        let (mut session, wakes) = session();
+        session.pauses = &[];
+        session.config = config(&[&dead_server()]);
+        session.load_history();
+        receive(&mut session, [message("a")]);
+        session.delete("a");
+        settle(&mut session, &wakes);
+        let server = first_server(&mut session);
+        server.topics.first_mut().unwrap().enabled = false;
+
+        // The server can repeat the message itself.
+        receive(&mut session, [message("a")]);
+        assert!(session.has_waiting_deletions());
+        let update = StreamEvent::Message(Box::new(update("b")));
+        receive(&mut session, [update, StreamEvent::CaughtUp]);
+
+        assert!(!session.has_waiting_deletions());
+        assert!(wakes.try_recv().is_err());
+    }
+
+    /// The server got the deletion, but its reply was lost.
+    #[test]
+    fn deletion_that_comes_back_does_not_wait_anymore() {
+        let (mut session, wakes) = session();
+        session.pauses = &[];
+        session.config = config(&[&dead_server()]);
+        session.load_history();
+        receive(&mut session, [message("a")]);
+        session.delete("a");
+        settle(&mut session, &wakes);
+        assert!(session.has_waiting_deletions());
+
+        let deletion = Message {
+            sequence_id: Some("a".to_owned()),
+            ..sample("deletion", clock::now(), 3)
+        };
+        receive(&mut session, [StreamEvent::Deletion(Box::new(deletion))]);
+
+        assert!(!session.has_waiting_deletions());
+    }
+
+    #[test]
+    fn refused_deletion_is_reported_until_the_history_is_closed() {
+        let (mut session, wakes) = session();
+        let (address, _) = serve(&["403 Forbidden"]);
+        session.config = config(&[&address]);
+        session.load_history();
+        receive(&mut session, [message("a")]);
+
+        session.delete("a");
+        settle(&mut session, &wakes);
+
+        assert!(session.failed_deletion().unwrap().contains("access denied"));
+        assert!(!session.has_waiting_deletions());
         session.unload_history();
         assert_eq!(session.failed_deletion(), None);
     }

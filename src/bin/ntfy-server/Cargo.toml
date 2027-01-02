@@ -13,6 +13,7 @@ build-info.workspace = true
 clap.workspace = true
 form_urlencoded.workspace = true
 httparse.workspace = true
+image.workspace = true
 jiff.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true

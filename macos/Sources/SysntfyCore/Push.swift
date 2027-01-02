@@ -64,7 +64,8 @@ public struct PushPayload: Equatable, Sendable {
     /// extension has to take it away too. The silent ones, which Apple made for this, often arrive
     /// many minutes late.
     public var isOnlyRemoval: Bool { messageID == nil && !removals.isEmpty }
-    let topicHash: String?
+    /// Identifies the topic and its server.
+    public let topicHash: String?
     /// Whether the message has a high or urgent priority. This is known without the message.
     let isUrgent: Bool
 

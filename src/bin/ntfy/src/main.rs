@@ -8,20 +8,22 @@ mod settings;
 
 use std::{
     env,
-    io::{self, IsTerminal, Write},
+    fs::File,
+    io::{self, IsTerminal, Read, Write},
     ops::ControlFlow,
+    path::Path,
     process::ExitCode,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use indicatif::ProgressBar;
 use jiff::{Timestamp, tz::TimeZone};
 use tracing::Level;
 
 use crate::{
-    args::{Cli, Command, Notification},
+    args::{Cli, Command, IconCommand, Notification},
     ask::Outcome,
-    client::{Client, Subscription},
+    client::{Client, MAX_ICON_BYTES, Subscription, TopicIcon},
     event::{Event, Kind, printable},
     settings::Settings,
 };
@@ -73,6 +75,38 @@ fn listen(client: &Client, topics: Vec<String>, since: Option<String>, json: boo
         }
     })?;
     failure.map_or(Ok(()), |error| Err(error).context("cannot print"))
+}
+
+/// Read a file that is small enough for the picture of a topic.
+fn read_picture(path: &Path) -> Result<Vec<u8>> {
+    let mut picture = Vec::new();
+    // One byte more shows that the file is too large, without reading all of it.
+    File::open(path)
+        .and_then(|file| file.take(MAX_ICON_BYTES + 1).read_to_end(&mut picture))
+        .with_context(|| path.display().to_string())?;
+    let is_small = u64::try_from(picture.len()).is_ok_and(|size| size <= MAX_ICON_BYTES);
+    ensure!(is_small, "{} is larger than 1 MB", path.display());
+    Ok(picture)
+}
+
+/// List or change the pictures of topics.
+fn icon(client: &Client, command: IconCommand, quiet: bool) -> Result<()> {
+    let show = |text: &str| writeln!(io::stdout(), "{}", printable(text)).context("cannot print");
+    match command {
+        IconCommand::List => {
+            for TopicIcon { topic, url } in client.topic_icons()? {
+                show(&format!("{topic} {url}"))?;
+            }
+        }
+        IconCommand::Set { topic, file } => {
+            let icon = client.set_topic_icon(topic, &read_picture(&file)?)?;
+            if !quiet {
+                show(&icon.url)?;
+            }
+        }
+        IconCommand::Delete { topic } => client.delete_topic_icon(topic)?,
+    }
+    Ok(())
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
@@ -147,6 +181,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             listen(&client, topics, since, json)?;
         }
+        Command::Icon { command } => icon(&client, command, quiet)?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -179,7 +214,24 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
+
+    #[test]
+    fn only_small_files_can_be_pictures() {
+        let path = env::temp_dir().join(format!("ntfy-cli-{}-picture", std::process::id()));
+        let file = File::create(&path).unwrap();
+
+        for (size, is_accepted) in [(MAX_ICON_BYTES, true), (MAX_ICON_BYTES + 1, false)] {
+            file.set_len(size).unwrap();
+
+            assert_eq!(read_picture(&path).is_ok(), is_accepted);
+        }
+
+        fs::remove_file(path).unwrap();
+        assert!(read_picture(Path::new("/nowhere.png")).is_err());
+    }
 
     #[test]
     fn message_is_described_on_a_line_without_control_characters() {

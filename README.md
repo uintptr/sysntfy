@@ -138,6 +138,12 @@ taken off the screen, or the app is opened.
 On the iPhone, quiet hours do not hide messages, because an app cannot hide notifications: they arrive
 without a sound, and do not light up the screen.
 
+A message can have an icon, such as `ntfy send mytopic "Backup finished" -i https://example.com/disk.png`.
+On the iPhone, the notification then shows it in place of the app's icon, if it is a PNG or JPEG file of
+at most 1024 by 1024 pixels and 1 MB. [Our own server](src/bin/ntfy-server/README.md#pictures-of-topics)
+can also have a picture for each topic, which messages without an icon get. Set it with
+[`ntfy icon`](#ntfy-command-line).
+
 A message can ask a question, if it is on [our own server](src/bin/ntfy-server/README.md#questions). Pick an
 answer or type one, on the Mac, in the iPhone app, or in the notification on the iPhone. The first
 answer counts, and then all your devices show it. The Linux app cannot answer questions yet.
@@ -147,14 +153,19 @@ other devices: other computers with sysntfy, and the ntfy apps for Android and t
 iPhone does not support this yet. A computer that is off deletes it later, as long as the server still
 has the request, which is 12 hours by default.
 
+If the server cannot be reached, for example while a phone changes from Wi-Fi to the mobile network, the
+deletion is tried again a few times, and then whenever the connection to the server works again. This also
+works after a restart of the app. On the iPhone, iOS decides when the app may try this in the background, or
+it happens when you open the app. A newer update of the message ends this, so that it is not deleted as well.
+
 A message that is marked as read in ntfy's web app also counts as read here.
 
 On macOS, the settings and notifications are stored in `~/Library/Application Support/sysntfy`.
 
 ## ntfy (command line)
 
-`ntfy` sends notifications, asks questions, deletes notifications, and shows the ones of a topic as they
-arrive. The [installer](#install) has it.
+`ntfy` sends notifications, asks questions, deletes notifications, shows the ones of a topic as they
+arrive, and sets the pictures of topics. The [installer](#install) has it.
 
 ```sh
 ntfy send builds "tests are green" -t CI
@@ -188,6 +199,15 @@ Without `--choices` and `--text`, the answers are yes and no. Its exit status sa
 | 1 | Another answer |
 | 2 | Nobody answered in time, which is 5 minutes without `--timeout`, or the question was deleted |
 | 3 | An error |
+
+`ntfy icon` manages the pictures of topics, which messages without an icon get. They are on
+[our own server](src/bin/ntfy-server/README.md#pictures-of-topics):
+
+```sh
+ntfy icon set builds hammer.png    # PNG or JPEG, at most 1024 by 1024 pixels and 1 MB, best a square one
+ntfy icon list                     # The topics that have one, and its address
+ntfy icon delete builds
+```
 
 `ntfy --help`, and for example `ntfy ask --help`, have all the options.
 

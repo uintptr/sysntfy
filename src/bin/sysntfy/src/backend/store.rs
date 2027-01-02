@@ -26,6 +26,14 @@ const SCHEMA: &str = "
     );
     CREATE INDEX IF NOT EXISTS messages_by_time ON messages (time);
     CREATE INDEX IF NOT EXISTS unread_messages ON messages (priority) WHERE read = 0;
+    CREATE TABLE IF NOT EXISTS deletions (
+        server   TEXT    NOT NULL,
+        topic    TEXT    NOT NULL,
+        sequence TEXT    NOT NULL,
+        saved    INTEGER NOT NULL,
+        failed   INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (server, topic, sequence)
+    );
     CREATE TABLE IF NOT EXISTS images (
         url   TEXT    PRIMARY KEY,
         saved INTEGER NOT NULL,
@@ -85,6 +93,47 @@ impl StoredMessage {
     }
 }
 
+/// A deletion that its server does not know about yet. It is for a message and its other updates.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Deletion {
+    /// The server.
+    pub server: ServerId,
+    /// Name of the topic.
+    pub topic: String,
+    /// Identifier that the message shares with its other updates.
+    pub sequence: String,
+}
+
+impl Deletion {
+    /// The deletion of a message.
+    ///
+    /// # Arguments
+    ///
+    /// * `server` - The server that the message is from
+    /// * `message` - The message
+    pub fn new(server: &ServerId, message: &Message) -> Self {
+        Self {
+            server: server.clone(),
+            topic: message.topic.clone(),
+            sequence: message.sequence().to_owned(),
+        }
+    }
+
+    /// Values for the three columns that identify it.
+    fn key(&self) -> [&str; 3] {
+        [self.server.as_str(), &self.topic, &self.sequence]
+    }
+}
+
+/// Which deletions to load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waiting {
+    /// All that were not sent yet.
+    All,
+    /// Only those for which this was tried.
+    Failed,
+}
+
 /// Summary of the unread messages, for the dock tile.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Unread {
@@ -138,46 +187,52 @@ impl Store {
         Self::initialize(Connection::open(path)?)
     }
 
-    /// Add a message as unread. A message that is already stored is left untouched.
-    ///
-    /// # Errors
-    ///
-    /// Returns `StoreError` if the message cannot be written.
-    pub fn insert(&self, server: &ServerId, message: &Message) -> Result<(), StoreError> {
-        self.connection
+    /// Add a row, unless the message already has one. Without a body, it counts as read and
+    /// deleted. Returns whether the row is new.
+    fn add(&self, server: &ServerId, message: &Message, body: &str) -> Result<bool, StoreError> {
+        let added = self
+            .connection
             .prepare_cached(
-                "INSERT OR IGNORE INTO messages (id, time, priority, server, body)
-                 VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO messages (id, time, priority, server, body, read)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5 = '')",
             )?
             .execute(params![
                 message.id,
                 message.time,
                 message.priority,
                 server.as_str(),
-                serde_json::to_string(message)?
+                body
             ])?;
+        Ok(added > 0)
+    }
+
+    /// Add a message as unread. A message that is already stored is left untouched.
+    ///
+    /// If a deletion of an older update is still waiting, it is forgotten: the server would now
+    /// also delete this one, which the user has not seen.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError` if the message cannot be written.
+    pub fn insert(&self, server: &ServerId, message: &Message) -> Result<(), StoreError> {
+        if self.add(server, message, &serde_json::to_string(message)?)? {
+            self.forget(&Deletion::new(server, message))?;
+        }
         Ok(())
     }
 
     /// Remember a message without keeping it, as if it had been stored and deleted.
     ///
     /// This way, a message from an ignored topic does not arrive again once the topic is enabled.
+    /// It also ends a waiting deletion, as in [`Store::insert`], because other devices may show it.
     ///
     /// # Errors
     ///
     /// Returns `StoreError::Database` if the row cannot be written.
     pub fn discard(&self, server: &ServerId, message: &Message) -> Result<(), StoreError> {
-        self.connection
-            .prepare_cached(
-                "INSERT OR IGNORE INTO messages (id, time, priority, server, read, body)
-                 VALUES (?, ?, ?, ?, 1, '')",
-            )?
-            .execute(params![
-                message.id,
-                message.time,
-                message.priority,
-                server.as_str()
-            ])?;
+        if self.add(server, message, "")? {
+            self.forget(&Deletion::new(server, message))?;
+        }
         Ok(())
     }
 
@@ -225,6 +280,71 @@ impl Store {
         Ok(())
     }
 
+    /// Remember that a server has to be told about a deletion, until [`Store::forget`].
+    ///
+    /// # Arguments
+    ///
+    /// * `deletion` - The deletion
+    /// * `now` - Current Unix time in seconds, used to give up after a while
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the row cannot be written.
+    pub fn remember(&self, deletion: &Deletion, now: i64) -> Result<(), StoreError> {
+        let [server, topic, sequence] = deletion.key();
+        self.connection.execute(
+            "INSERT OR REPLACE INTO deletions (saved, server, topic, sequence) VALUES (?, ?, ?, ?)",
+            params![now, server, topic, sequence],
+        )?;
+        Ok(())
+    }
+
+    /// Forget a deletion, because its server knows about it, or does not have to anymore.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the row cannot be deleted.
+    pub fn forget(&self, deletion: &Deletion) -> Result<(), StoreError> {
+        self.connection
+            .prepare_cached(
+                "DELETE FROM deletions WHERE server = ? AND topic = ? AND sequence = ?",
+            )?
+            .execute(deletion.key())?;
+        Ok(())
+    }
+
+    /// Remember that a deletion could not be sent, although this was tried.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the update fails.
+    pub fn mark_failed(&self, deletion: &Deletion) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE deletions SET failed = 1 WHERE server = ? AND topic = ? AND sequence = ?",
+            deletion.key(),
+        )?;
+        Ok(())
+    }
+
+    /// Load the deletions that servers do not know about yet, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError::Database` if the query fails.
+    pub fn deletions(&self, waiting: Waiting) -> Result<Vec<Deletion>, StoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT server, topic, sequence FROM deletions WHERE failed >= ? ORDER BY rowid",
+        )?;
+        let rows = statement.query_map([waiting == Waiting::Failed], |row| {
+            Ok(Deletion {
+                server: row.get::<_, String>(0)?.into(),
+                topic: row.get(1)?,
+                sequence: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Do what the server says about a message, unless that is already done.
     ///
     /// After a reconnection, the server can repeat itself. By then, there may be a new message with
@@ -242,7 +362,8 @@ impl Store {
             return Ok(());
         }
         change()?;
-        self.discard(server, event)
+        self.add(server, event, "")?;
+        Ok(())
     }
 
     /// Delete a message, and its other updates, because the server says so.
@@ -251,7 +372,11 @@ impl Store {
     ///
     /// Returns `StoreError::Database` if the history cannot be read or written.
     pub fn apply_deletion(&self, server: &ServerId, deletion: &Message) -> Result<(), StoreError> {
-        self.once(server, deletion, || self.delete(server, deletion))
+        self.once(server, deletion, || {
+            self.delete(server, deletion)?;
+            // It may be the one from here, if the reply to it got lost.
+            self.forget(&Deletion::new(server, deletion))
+        })
     }
 
     /// Mark a message, and its other updates, as read because the server says so.
@@ -354,6 +479,8 @@ impl Store {
     pub fn prune(&self, cutoff: i64) -> Result<(), StoreError> {
         self.connection
             .execute("DELETE FROM messages WHERE time < ?", [cutoff])?;
+        self.connection
+            .execute("DELETE FROM deletions WHERE saved < ?", [cutoff])?;
         self.connection
             .execute("DELETE FROM images WHERE saved < ?", [cutoff])?;
         Ok(())

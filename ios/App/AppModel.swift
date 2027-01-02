@@ -1,3 +1,4 @@
+import BackgroundTasks
 import Foundation
 import Observation
 import SysntfyCore
@@ -18,6 +19,8 @@ final class AppModel {
     var pushFailure: String?
     /// Tells the servers about this phone.
     let registration: PushRegistration
+    /// Name of the task for ``sendDeletions()``, which is also in `App.plist`.
+    static let deletionsTask = "\(Bundle.main.bundleIdentifier ?? "").deletions"
 
     private let directory = URL.applicationSupportDirectory.appending(path: "sysntfy")
     private var isActive = false
@@ -65,6 +68,7 @@ final class AppModel {
     private func finishInBackground() {
         var task = UIBackgroundTaskIdentifier.invalid
         func end() {
+            planDeletions()
             UIApplication.shared.endBackgroundTask(task)
             task = .invalid
         }
@@ -75,6 +79,37 @@ final class AppModel {
             await badge?.value
             end()
         }
+    }
+
+    /// Ask iOS to start the app later for ``sendDeletions()``, if a server could not be reached.
+    private func planDeletions() {
+        guard !isActive, session?.hasWaitingDeletions == true else { return }
+        // Without the permission for this, they wait until the user opens the app.
+        try? BGTaskScheduler.shared.submit(BGAppRefreshTaskRequest(identifier: Self.deletionsTask))
+    }
+
+    /// Connect in the background, and send the deletions that are still waiting. iOS decides when
+    /// this happens, and cancels it after about 30 seconds.
+    func sendDeletions() async {
+        if session == nil {
+            open()
+        }
+        guard let session, !isActive else { return }
+        session.resume()
+        while session.hasWaitingDeletions && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        // The user may have opened the app in the meantime.
+        guard !isActive else { return }
+        updateBadge()
+        // If a server refused a deletion, the user has not seen that yet.
+        session.pause(wasOnScreen: false)
+        if !Task.isCancelled {
+            // Notifications go away if their messages were read or deleted on another device.
+            await session.finish()
+        }
+        planDeletions()
+        await badge?.value
     }
 
     /// Show the number of unread messages on the icon.
@@ -141,7 +176,7 @@ final class AppModel {
         return false
     }
 
-    /// The user answered a question in its notification.
+    /// The user answered a question in its notification. ``finish()`` has to follow.
     ///
     /// - Returns: Why this failed, if it did
     func answer(_ payload: PushPayload, with answer: Answer) async -> AnswerError? {
@@ -152,8 +187,12 @@ final class AppModel {
         let error = await session.answer(payload, with: answer)
         updateBadge()
         await badge?.value
-        await session.finish()
         return error
+    }
+
+    /// Wait until everything that the user did is sent, or has failed.
+    func finish() async {
+        await session?.finish()
     }
 
     /// The user tapped on a notification.

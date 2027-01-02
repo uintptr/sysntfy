@@ -9,6 +9,7 @@ mod error;
 mod event;
 mod http;
 mod hub;
+mod icons;
 mod publish;
 mod question;
 mod request;
@@ -35,6 +36,7 @@ use crate::{
     config::Config,
     devices::Devices,
     hub::{Hub, Outlets},
+    icons::Icons,
     store::Store,
 };
 
@@ -119,6 +121,14 @@ fn run(config: &Config) -> anyhow::Result<()> {
              everything"
         );
     }
+    let icons = config
+        .icons
+        .as_ref()
+        .map(|folder| {
+            Icons::open(folder, &config.base_url)
+                .with_context(|| format!("cannot create {}", folder.display()))
+        })
+        .transpose()?;
     // Before anything else waits for it, since signals during the start would be lost.
     let mut signals = Signals::new(TERM_SIGNALS)?;
     let (outlets, threads) = start_outlets(config, devices.as_ref())?;
@@ -136,7 +146,7 @@ fn run(config: &Config) -> anyhow::Result<()> {
         },
     );
     let phones = devices.filter(|_| config.apns.is_some());
-    let api = Arc::new(Api::new(Arc::clone(&hub), phones));
+    let api = Arc::new(Api::new(Arc::clone(&hub), phones, icons));
     thread::spawn(move || http::serve(&listener, &api));
     let clock = Arc::clone(&hub);
     thread::spawn(move || run_clock(&clock));

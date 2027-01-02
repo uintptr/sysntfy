@@ -70,7 +70,7 @@ impl Serialize for Token {
 /// It is empty for the server from before there could be several. The messages in the history that
 /// do not say where they are from belong to it.
 // "transparent" saves it like the text in it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 #[serde(transparent)]
 pub struct ServerId(String);
 

@@ -1,9 +1,9 @@
 # Server
 
 A server for the apps in this repository, in one small program. It understands the requests of
-[ntfy](https://ntfy.sh) that they need, and so other programs for ntfy can use it too. It has two
-things that ntfy does not have: [questions](#questions), and notifications on
-[our own iPhone app](#iphone) without Google's Firebase.
+[ntfy](https://ntfy.sh) that they need, and so other programs for ntfy can use it too. It has
+three things that ntfy does not have: [questions](#questions), [pictures of topics](#pictures-of-topics),
+and notifications on [our own iPhone app](#iphone) without Google's Firebase.
 
 **There are no logins.** Everyone who can reach the server can read and write all topics, so keep it in
 your own network.
@@ -197,6 +197,37 @@ away everywhere:
 time, the same event comes without an answer. To wait for it, listen to
 `/deploy/json?since=<ID of the question>`.
 
+## Pictures of topics
+
+Each topic can have a picture. Messages that are sent without an icon get it as their icon, so every app
+that shows icons shows it. The iPhone shows it in the notification, in place of the app's icon.
+
+Choose a folder for them in `server.yml`, and restart the server, which creates it:
+
+```yaml
+topic-icon-dir: "/data/icons"
+```
+
+Then set the pictures with [`ntfy`](../../../README.md#ntfy-command-line), or with any other program:
+
+| Command | Request |
+|---|---|
+| `ntfy icon list` | `GET /v1/icons` |
+| `ntfy icon set mytopic disk.png` | `PUT /v1/icons/mytopic`, with the file as the body |
+| `ntfy icon delete mytopic` | `DELETE /v1/icons/mytopic` |
+
+A picture is a PNG or JPEG file of at most 1024 by 1024 pixels and 1 MB. It should be square, with at least
+180 by 180 pixels. Notifications on the iPhone cut it to a circle.
+
+The folder has one file for each topic, such as `mytopic.png` or `mytopic.jpg`, which you can also put there
+yourself. A new picture counts from the next message on. Older messages keep their icon if the app has it
+already, and otherwise show the new one.
+
+The folder has to belong to the user of the server, as it does if the server creates it. If it belongs to
+someone else, the server replaces it if it is empty. Otherwise, the log has a warning, and messages still
+get the pictures in it that the server can read. This lets the commands change them:
+`sudo chown -R 65534:65534 data/icons`.
+
 ## How it works
 
 There is no `async`: each connection has a thread, and one lock in `src/hub.rs` covers everything that
@@ -208,5 +239,6 @@ happens. An event is stored first, and then goes to everyone who listens, so eac
 | `src/api.rs`, `src/request.rs` | The addresses, and the many ways to write a setting of a message |
 | `src/publish.rs`, `src/actions.rs`, `src/question.rs` | From a request to a message |
 | `src/hub.rs`, `src/store.rs` | What happens, and ntfy's database of messages |
+| `src/icons.rs` | Pictures of topics |
 | `src/apns.rs`, `src/apns/`, `src/devices.rs` | iPhones |
 | `src/upstream.rs` | ntfy.sh, for the official iPhone app |

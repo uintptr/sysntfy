@@ -15,6 +15,23 @@ public struct StoredMessage: Equatable, Sendable, Identifiable {
     public var topic: TopicID { TopicID(server: server, name: message.topic) }
 }
 
+/// A deletion that its server does not know about yet. It is for a message and its other updates.
+struct Deletion: Hashable, Sendable {
+    let server: Server.ID
+    let topic: String
+    let sequence: String
+
+    init(server: Server.ID, topic: String, sequence: String) {
+        self.server = server
+        self.topic = topic
+        self.sequence = sequence
+    }
+
+    init(_ message: Message, from server: Server.ID) {
+        self.init(server: server, topic: message.topic, sequence: message.sequence)
+    }
+}
+
 /// Summary of the unread messages, for the menu bar icon.
 public struct Unread: Equatable, Sendable {
     /// Number of unread messages.
@@ -51,6 +68,14 @@ final class Store {
         CREATE TABLE IF NOT EXISTS read_early (
             id    TEXT    PRIMARY KEY,
             saved INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS deletions (
+            server   TEXT    NOT NULL,
+            topic    TEXT    NOT NULL,
+            sequence TEXT    NOT NULL,
+            saved    INTEGER NOT NULL,
+            failed   INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (server, topic, sequence)
         );
         CREATE TABLE IF NOT EXISTS images (
             url   TEXT    PRIMARY KEY,
@@ -159,34 +184,45 @@ final class Store {
         try run(query, values) { _ in }
     }
 
-    /// Add a message as unread, unless ``markRead(id:at:)`` was faster. A message that is already
-    /// stored is left untouched.
-    func insert(_ message: Message, from server: Server.ID) throws {
-        let body = String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
-        try run(
+    /// Add a row, unless the message already has one. Without a body, it counts as read and deleted.
+    ///
+    /// - Returns: Whether the row is new
+    private func add(_ message: Message, from server: Server.ID, body: String) throws -> Bool {
+        let added = try run(
             """
             INSERT OR IGNORE INTO messages (id, time, priority, body, server, read)
-            VALUES (?1, ?2, ?3, ?4, ?5, EXISTS (SELECT 1 FROM read_early WHERE id = ?1))
+            VALUES (?1, ?2, ?3, ?4, ?5,
+                ?4 = '' OR EXISTS (SELECT 1 FROM read_early WHERE id = ?1))
+            RETURNING id
             """,
             [
                 .text(message.id), .integer(message.time), .integer(message.priority), .text(body),
                 .text(server),
-            ])
+            ]
+        ) { $0.text(0) }
+        return !added.isEmpty
+    }
+
+    /// Add a message as unread, unless ``markRead(id:at:)`` was faster. A message that is already
+    /// stored is left untouched.
+    ///
+    /// If a deletion of an older update is still waiting, it is forgotten: the server would now also
+    /// delete this one, which the user has not seen.
+    func insert(_ message: Message, from server: Server.ID) throws {
+        let body = String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
+        if try add(message, from: server, body: body) {
+            try forget(Deletion(message, from: server))
+        }
     }
 
     /// Remember a message without keeping it, as if it had been stored and deleted.
     ///
     /// This way, a message from an ignored topic does not arrive again once the topic is enabled.
+    /// It also ends a waiting deletion, as in ``insert(_:from:)``, because other devices may show it.
     func discard(_ message: Message, from server: Server.ID) throws {
-        try run(
-            """
-            INSERT OR IGNORE INTO messages (id, time, priority, server, read, body)
-            VALUES (?, ?, ?, ?, 1, '')
-            """,
-            [
-                .text(message.id), .integer(message.time), .integer(message.priority),
-                .text(server),
-            ])
+        if try add(message, from: server, body: "") {
+            try forget(Deletion(message, from: server))
+        }
     }
 
     /// Mark one message as read.
@@ -262,6 +298,42 @@ final class Store {
             values(for: message, from: server))
     }
 
+    /// Remember that a server has to be told about a deletion, until ``forget(_:)``.
+    func remember(_ deletion: Deletion, at time: Int) throws {
+        try run(
+            """
+            INSERT OR REPLACE INTO deletions (saved, server, topic, sequence) VALUES (?, ?, ?, ?)
+            """, [.integer(time)] + values(for: deletion))
+    }
+
+    /// Forget a deletion, because its server knows about it, or does not have to anymore.
+    func forget(_ deletion: Deletion) throws {
+        try run(
+            "DELETE FROM deletions WHERE server = ? AND topic = ? AND sequence = ?",
+            values(for: deletion))
+    }
+
+    /// Remember that a deletion could not be sent, although this was tried.
+    func markFailed(_ deletion: Deletion) throws {
+        try run(
+            "UPDATE deletions SET failed = 1 WHERE server = ? AND topic = ? AND sequence = ?",
+            values(for: deletion))
+    }
+
+    private func values(for deletion: Deletion) -> [Value] {
+        [.text(deletion.server), .text(deletion.topic), .text(deletion.sequence)]
+    }
+
+    /// Load the deletions that servers do not know about yet, oldest first.
+    ///
+    /// - Parameter hasFailed: Whether to leave out the ones that were not tried yet
+    func deletions(hasFailed: Bool = false) throws -> [Deletion] {
+        try run(
+            "SELECT server, topic, sequence FROM deletions WHERE failed >= ? ORDER BY rowid",
+            [.integer(hasFailed ? 1 : 0)]
+        ) { Deletion(server: $0.text(0), topic: $0.text(1), sequence: $0.text(2)) }
+    }
+
     /// Do what the server says about a message, unless that is already done.
     ///
     /// After a reconnection, the server can repeat itself. By then, there may be a new message with
@@ -277,15 +349,18 @@ final class Store {
         }
         guard done.isEmpty else { return false }
         try change()
-        try discard(event, from: server)
-        return true
+        return try add(event, from: server, body: "")
     }
 
     /// Delete a message, and its other updates, because the server says so.
     ///
     /// - Returns: Whether that was new
     func apply(deletion: Message, from server: Server.ID) throws -> Bool {
-        try once(deletion, from: server) { try delete(deletion, from: server) }
+        try once(deletion, from: server) {
+            try delete(deletion, from: server)
+            // It may be the one from here, if the reply to it got lost.
+            try forget(Deletion(deletion, from: server))
+        }
     }
 
     /// Mark a message, and its other updates, as read because the server says so.
@@ -417,6 +492,7 @@ final class Store {
     func prune(before cutoff: Int) throws {
         try run("DELETE FROM messages WHERE time < ?", [.integer(cutoff)])
         try run("DELETE FROM read_early WHERE saved < ?", [.integer(cutoff)])
+        try run("DELETE FROM deletions WHERE saved < ?", [.integer(cutoff)])
         try run("DELETE FROM images WHERE saved < ?", [.integer(cutoff)])
     }
 

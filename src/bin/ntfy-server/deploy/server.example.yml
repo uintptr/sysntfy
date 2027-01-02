@@ -1,7 +1,7 @@
 # Settings for docker-compose.yml. Copy this to server.yml, next to it, and change base-url.
 # These are all settings there are. They have the same names as in ntfy.
 
-# Exactly as it is entered in the apps. Only phones need it.
+# Exactly as it is entered in the apps. Only phones and the pictures of topics need it.
 base-url: "https://ntfy.example.com"
 listen-http: ":2586"
 
@@ -11,6 +11,9 @@ cache-duration: "12h"
 
 # The phones with our own app.
 auth-file: "/data/user.db"
+
+# A picture for each topic, see README.md. The server creates the folder. This needs base-url.
+# topic-icon-dir: "/data/icons"
 
 # "error", "warn", "info", or "debug", which also shows refused requests.
 log-level: "info"

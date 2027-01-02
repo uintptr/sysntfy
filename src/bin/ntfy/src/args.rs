@@ -1,11 +1,16 @@
 //! The command line, and the one of the Python script `ntfy_send` that this program replaces.
 
-use std::{ffi::OsString, iter, path::Path, time::Duration};
+use std::{
+    ffi::OsString,
+    iter,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use build_info::VERSION;
 use clap::{
     Args, CommandFactory, Parser, Subcommand, ValueEnum,
-    builder::{StringValueParser, TypedValueParser},
+    builder::{PathBufValueParser, StringValueParser, TypedValueParser},
     error::ErrorKind,
 };
 use secrecy::SecretString;
@@ -26,6 +31,7 @@ const EXAMPLES: &str = "Examples:
   ntfy ask builds \"Which disks?\" --choices sda,sdb,sdc --multiple
   name=$(ntfy ask builds \"Name of the release?\" --text)
   ntfy listen builds --since 1h
+  ntfy icon set builds hammer.png
 
 Exit status of a question:
   0  the first choice, or with --multiple or only --text: any answer
@@ -97,6 +103,34 @@ pub enum Command {
         /// Print events as JSON, also when a notification was read, answered, or deleted
         #[arg(long)]
         json: bool,
+    },
+    /// List, set, and delete the pictures of topics
+    Icon {
+        /// What to do with them.
+        #[command(subcommand)]
+        command: IconCommand,
+    },
+}
+
+/// What to do with the pictures of topics. The server adds them to messages without an icon.
+#[derive(Debug, Subcommand)]
+pub enum IconCommand {
+    /// List the topics that have a picture, and its address
+    List,
+    /// Give a topic a picture, or replace it, and print its address
+    Set {
+        /// The topic
+        #[arg(value_parser = name)]
+        topic: String,
+        /// PNG or JPEG file with at most 1024 by 1024 pixels and 1 MB, best a square one
+        #[arg(value_parser = PathBufValueParser::new().map(unmarked_path))]
+        file: PathBuf,
+    },
+    /// Delete the picture of a topic
+    Delete {
+        /// The topic
+        #[arg(value_parser = name)]
+        topic: String,
     },
 }
 
@@ -241,6 +275,14 @@ fn unmarked(text: String) -> String {
     text.trim_start_matches(TEXT_MARK).to_owned()
 }
 
+/// The name of a file without the mark. A name that is not text has none.
+fn unmarked_path(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        Some(text) => text.trim_start_matches(TEXT_MARK).into(),
+        None => path,
+    }
+}
+
 /// Read a comma-separated list.
 fn list(text: String) -> List {
     let text = unmarked(text);
@@ -341,7 +383,7 @@ impl Cli {
                 notification: notification.sort()?,
                 answers,
             },
-            Command::Delete { .. } | Command::Listen { .. } => command,
+            Command::Delete { .. } | Command::Listen { .. } | Command::Icon { .. } => command,
         };
         Ok(Self { common, command })
     }
@@ -452,6 +494,20 @@ mod tests {
     }
 
     #[test]
+    fn files_can_start_with_a_hyphen() {
+        for name in ["-5.png", "- a.png", "a.png"] {
+            let arguments = ["ntfy", "icon", "set", "cron", name];
+            let Command::Icon {
+                command: IconCommand::Set { file, .. },
+            } = read(&arguments).unwrap().command
+            else {
+                panic!("not the command to set a picture");
+            };
+            assert_eq!(file, Path::new(name));
+        }
+    }
+
+    #[test]
     fn texts_can_start_with_a_hyphen() {
         for text in ["- disk full", "-5", "--- a=b ---", "-- a", "-x y", "-"] {
             for arguments in [
@@ -519,6 +575,9 @@ mod tests {
             &["ntfy", "send", "cron", "two", "texts"],
             &["ntfy", "delete", "cron", "../other"],
             &["ntfy", "listen", "cron", "--since", "1&poll=1"],
+            &["ntfy", "icon"],
+            &["ntfy", "icon", "set", "cron"],
+            &["ntfy", "icon", "delete", "../other"],
         ] {
             assert!(read(arguments).is_err(), "{arguments:?}");
         }

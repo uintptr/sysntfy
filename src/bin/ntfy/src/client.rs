@@ -9,7 +9,7 @@ use std::{
 };
 
 use secrecy::{ExposeSecret, SecretString};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use ureq::{
     Agent, AsSendBody, Body,
@@ -22,6 +22,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Servers send a keepalive every 45 seconds by default, so two missed ones mean a dead link.
 const READ_TIMEOUT: Duration = Duration::from_secs(100);
+/// The server refuses larger pictures. It may close the connection before it says so, which is why this
+/// program also checks it.
+pub const MAX_ICON_BYTES: u64 = 1024 * 1024;
+/// How ntfy says that it does not know an address.
+const UNKNOWN_PAGE: &str = "page not found";
 /// Tests do not wait.
 const FIRST_RETRY: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
 const LAST_RETRY: Duration = Duration::from_secs(10);
@@ -49,6 +54,11 @@ pub enum ClientError {
         /// What the server says about it.
         reason: String,
     },
+    /// Either it is ntfy itself, or an older version of our server, or the setting is missing.
+    #[error(
+        "the server has no pictures of topics: it must be our own, with topic-icon-dir in its settings"
+    )]
+    NoTopicIcons,
     /// Whatever answered is not an ntfy server.
     #[error("unexpected response, so this may not be an ntfy server")]
     Unexpected,
@@ -70,7 +80,7 @@ impl ClientError {
                     | ureq::Error::Protocol(_)
             ),
             Self::Refused { status, .. } => matches!(status, 408 | 429 | 500..),
-            Self::InvalidServer | Self::Unexpected => false,
+            Self::InvalidServer | Self::NoTopicIcons | Self::Unexpected => false,
         }
     }
 }
@@ -79,6 +89,21 @@ impl ClientError {
 #[derive(Deserialize)]
 struct Refusal {
     error: String,
+}
+
+/// The picture of a topic.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub struct TopicIcon {
+    /// Name of the topic.
+    pub topic: String,
+    /// Address of the picture.
+    pub url: String,
+}
+
+/// The body of a response that has nothing else to say.
+#[derive(Deserialize)]
+struct Success {
+    success: bool,
 }
 
 /// What to listen to.
@@ -239,6 +264,77 @@ impl Client {
         let url = format!("{}/{}/{}", self.server, topic.as_ref(), id.as_ref());
         self.change(Request::delete(url), (), Kind::MessageDelete)?;
         Ok(())
+    }
+
+    /// Send a request about the pictures of topics, and read the JSON of the response.
+    fn icon_request<T, B>(&self, request: Builder, body: B) -> Result<T, ClientError>
+    where
+        T: DeserializeOwned,
+        B: AsSendBody,
+    {
+        let response =
+            self.call(request, body, Some(REQUEST_TIMEOUT))
+                .map_err(|error| match error {
+                    ClientError::Refused { reason, .. } if reason == UNKNOWN_PAGE => {
+                        ClientError::NoTopicIcons
+                    }
+                    error => error,
+                })?;
+        serde_json::from_reader(response.into_body().into_reader())
+            .map_err(|_| ClientError::Unexpected)
+    }
+
+    /// Get the topics that have a picture.
+    ///
+    /// # Returns
+    ///
+    /// The pictures of all topics that the user can read
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError::NoTopicIcons` if the server does not support this, or another error if
+    /// it cannot be reached, or refuses it.
+    pub fn topic_icons(&self) -> Result<Vec<TopicIcon>, ClientError> {
+        self.icon_request(Request::get(format!("{}/v1/icons", self.server)), ())
+    }
+
+    /// Give a topic a picture, or replace it.
+    ///
+    /// # Arguments
+    ///
+    /// * `topic` - Name of the topic
+    /// * `picture` - Content of a PNG or JPEG file
+    ///
+    /// # Errors
+    ///
+    /// The same as for `topic_icons`.
+    pub fn set_topic_icon<S>(&self, topic: S, picture: &[u8]) -> Result<TopicIcon, ClientError>
+    where
+        S: AsRef<str>,
+    {
+        let url = format!("{}/v1/icons/{}", self.server, topic.as_ref());
+        self.icon_request(Request::put(url), picture)
+    }
+
+    /// Delete the picture of a topic.
+    ///
+    /// # Arguments
+    ///
+    /// * `topic` - Name of the topic
+    ///
+    /// # Errors
+    ///
+    /// The same as for `topic_icons`. It is also an error if the topic has no picture.
+    pub fn delete_topic_icon<S>(&self, topic: S) -> Result<(), ClientError>
+    where
+        S: AsRef<str>,
+    {
+        let url = format!("{}/v1/icons/{}", self.server, topic.as_ref());
+        let response: Success = self.icon_request(Request::delete(url), ())?;
+        response
+            .success
+            .then_some(())
+            .ok_or(ClientError::Unexpected)
     }
 
     /// Handle the events of one connection, until it ends or `handle` has what it wants.
@@ -477,6 +573,58 @@ pub mod tests {
                 .remove(0)
                 .starts_with("DELETE /cron/m1 ")
         );
+    }
+
+    #[test]
+    fn pictures_are_listed_set_and_deleted() {
+        let icon = r#"{"topic":"cron","url":"https://ntfy.example/icons/cron.png?v=1"}"#;
+        let (client, requests) = serve(vec![
+            response("200 OK", &format!("[{icon}]")),
+            response("200 OK", icon),
+            response("200 OK", "{\"success\":true}"),
+        ]);
+
+        let icons = client.topic_icons().unwrap();
+        let new = client.set_topic_icon("cron", b"picture").unwrap();
+        client.delete_topic_icon("cron").unwrap();
+
+        assert_eq!(new.url, "https://ntfy.example/icons/cron.png?v=1");
+        assert_eq!(icons, [new]);
+        let requests = requests.join().unwrap();
+        let starts = requests
+            .iter()
+            .map(|request| request.lines().next().unwrap());
+        assert!(starts.eq([
+            "GET /v1/icons HTTP/1.1",
+            "PUT /v1/icons/cron HTTP/1.1",
+            "DELETE /v1/icons/cron HTTP/1.1",
+        ]));
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.ends_with("\r\n\r\npicture"))
+        );
+    }
+
+    #[test]
+    fn server_without_pictures_is_recognized() {
+        let missing = |reason| response("404 Not Found", &format!("{{\"error\":\"{reason}\"}}"));
+        let (client, _) = serve(vec![
+            missing("page not found"),
+            missing("the topic has no picture"),
+            response("200 OK", "<html>"),
+        ]);
+
+        let errors = [(); 3].map(|()| client.delete_topic_icon("cron").unwrap_err());
+
+        assert!(matches!(
+            errors,
+            [
+                ClientError::NoTopicIcons,
+                ClientError::Refused { status: 404, .. },
+                ClientError::Unexpected
+            ]
+        ));
     }
 
     #[test]

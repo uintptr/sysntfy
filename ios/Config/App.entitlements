@@ -5,6 +5,9 @@
     <!-- Xcode changes this to "production" for TestFlight and the App Store. -->
     <key>aps-environment</key>
     <string>development</string>
+    <!-- Lets notifications have the icon of their message. -->
+    <key>com.apple.developer.usernotifications.communication</key>
+    <true/>
     <key>com.apple.developer.usernotifications.time-sensitive</key>
     <true/>
     <key>com.apple.security.application-groups</key>

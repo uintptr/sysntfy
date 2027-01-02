@@ -19,6 +19,9 @@ use super::{
 
 const MAX_PICTURE_HEIGHT: f32 = 240.0;
 const CARD_RADIUS: u8 = 10;
+/// What to tell the user while a deletion could not be sent.
+const WAITING_DELETIONS: &str =
+    "Not deleted on your other devices yet. This is done once the server can be reached.";
 /// How far "Delete" reaches into the margin of a card, so that its icon lines up with the title.
 const DELETE_OVERHANG: f32 = 5.0;
 
@@ -306,17 +309,22 @@ pub fn show(ui: &mut Ui, session: &Session, textures: &mut Textures) -> Option<H
         .show(ui, |ui| show_header(ui, session))
         .inner;
     // Below the list, so that the "Delete" buttons stay under the mouse when it appears.
-    if let Some(reason) = session.failed_deletion() {
+    let notice = if let Some(reason) = session.failed_deletion() {
+        let failure = format!("Deleted on this computer only: {reason}");
+        Some(regular(failure).color(ALERT_COLOR))
+    } else {
+        session
+            .has_waiting_deletions()
+            .then(|| regular(WAITING_DELETIONS).weak())
+    };
+    if let Some(notice) = notice {
         Panel::bottom("history-footer")
             .frame(Frame::new().inner_margin(Margin {
                 top: 10,
                 ..Margin::ZERO
             }))
             .show_separator_line(false)
-            .show(ui, |ui| {
-                let failure = format!("Deleted on this computer only: {reason}");
-                ui.colored_label(ALERT_COLOR, regular(failure));
-            });
+            .show(ui, |ui| ui.label(notice));
     }
     ScrollArea::vertical()
         .auto_shrink([false, false])

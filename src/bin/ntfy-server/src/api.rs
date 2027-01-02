@@ -12,6 +12,7 @@ use crate::{
     error::{self, Refusal, RequestError},
     event::{ID_LENGTH, Kind, is_name, now, to_line},
     hub::{Filter, Hub, Interest, Subscription},
+    icons::{self, Icons},
     publish::{self, MESSAGE_LIMIT, parse_priority},
     question::Answer,
     request::Request,
@@ -23,6 +24,8 @@ use crate::{
 const TOPIC_LIMIT: usize = 150;
 /// Longest registration of a phone.
 const REGISTRATION_LIMIT: usize = 32 * 1024;
+/// Longest body of other requests. Each one has a lower limit of its own.
+const BODY_LIMIT: usize = 64 * 1024;
 /// Topics with this name could not be reached.
 const RESERVED_TOPIC: &str = "v1";
 
@@ -34,6 +37,8 @@ pub enum Reply {
     Lines(String),
     /// Text for a person.
     Text(String),
+    /// A file, after its media type.
+    File(&'static str, Vec<u8>),
     /// Events as they happen.
     Stream(Stream),
 }
@@ -53,6 +58,8 @@ pub struct Api {
     hub: Arc<Hub>,
     /// The phones, if this server can send to them.
     devices: Option<Arc<Devices>>,
+    /// The pictures of topics, if there is a folder for them.
+    icons: Option<Icons>,
 }
 
 impl From<Refusal> for Reply {
@@ -72,7 +79,11 @@ impl From<RequestError> for Reply {
             }
             error => {
                 tracing::error!(%error, "a request failed");
-                error::INTERNAL.into()
+                if matches!(error, RequestError::Icons(_)) {
+                    error::ICONS_FAILED.into()
+                } else {
+                    error::INTERNAL.into()
+                }
             }
         }
     }
@@ -83,6 +94,19 @@ where
     T: Serialize,
 {
     Ok(Reply::Json(200, to_line(value)?))
+}
+
+/// How much of the body of a request to keep, which is more than the request may have.
+///
+/// # Arguments
+///
+/// * `request` - The request, without its body
+pub fn body_limit(request: &Request) -> usize {
+    if request.method == "PUT" && request.path.starts_with("/v1/icons/") {
+        icons::SIZE_LIMIT + 1
+    } else {
+        BODY_LIMIT
+    }
 }
 
 fn parse_body<T>(request: &Request, limit: usize) -> Result<T, Refusal>
@@ -164,18 +188,24 @@ impl Api {
     ///
     /// * `hub` - Where everything happens
     /// * `devices` - The phones, if this server can send to them
-    pub fn new<H>(hub: H, devices: Option<Arc<Devices>>) -> Self
+    /// * `icons` - The pictures of topics, if there is a folder for them
+    pub fn new<H>(hub: H, devices: Option<Arc<Devices>>, icons: Option<Icons>) -> Self
     where
         H: Into<Arc<Hub>>,
     {
         Self {
             hub: hub.into(),
             devices,
+            icons,
         }
     }
 
     fn devices(&self) -> Result<&Devices, Refusal> {
         self.devices.as_deref().ok_or(error::NOT_FOUND)
+    }
+
+    fn icons(&self) -> Result<&Icons, Refusal> {
+        self.icons.as_ref().ok_or(error::NOT_FOUND)
     }
 
     fn publish(
@@ -184,7 +214,14 @@ impl Api {
         name: &str,
         sequence: Option<&str>,
     ) -> Result<Reply, RequestError> {
-        let draft = publish::draft(request, topic(name)?, sequence, self.hub.keep())?;
+        let mut draft = publish::draft(request, topic(name)?, sequence, self.hub.keep())?;
+        if let Some(icons) = self
+            .icons
+            .as_ref()
+            .filter(|_| draft.message.icon.is_empty())
+        {
+            draft.message.icon = icons.url(name).unwrap_or_default();
+        }
         json(&*self.hub.publish(draft)?)
     }
 
@@ -233,6 +270,14 @@ impl Api {
                 self.devices()?.remove(id)?;
                 json(&json!({"success": true}))
             }
+            ("GET", ["v1", "icons"]) => json(&self.icons()?.list()?),
+            ("PUT", ["v1", "icons", name]) => {
+                json(&self.icons()?.set(topic(name)?, &request.body)?)
+            }
+            ("DELETE", ["v1", "icons", name]) => {
+                self.icons()?.delete(topic(name)?)?;
+                json(&json!({"success": true}))
+            }
             ("POST" | "PUT", [""]) => {
                 let topic = publish::unpack_json(&mut request)?;
                 self.publish(&request, &topic, None)
@@ -240,6 +285,11 @@ impl Api {
             ("GET", [names, "json"]) => self.listen(&request, names),
             ("POST" | "PUT", [name]) | ("GET", [name, "publish" | "send" | "trigger"]) => {
                 self.publish(&request, name, None)
+            }
+            // After those above, which are about a topic that is called "icons".
+            ("GET" | "HEAD", ["icons", name]) => {
+                let (media_type, picture) = self.icons()?.read(name)?;
+                Ok(Reply::File(media_type, picture))
             }
             ("POST" | "PUT", [name, id]) => self.publish(&request, name, Some(sequence(id)?)),
             ("DELETE", [name, id]) | ("GET", [name, id, "delete"]) => {
@@ -273,22 +323,30 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{hub::Outlets, store::Store};
+    use crate::{
+        hub::Outlets,
+        icons::tests::{Folder, picture},
+        store::Store,
+    };
+    use image::ImageFormat;
     use serde_json::Value;
 
     fn api() -> Api {
         let hub = Hub::new(Store::in_memory(), 1000, Outlets::default()).unwrap();
-        Api::new(hub, Some(Arc::new(Devices::in_memory())))
+        Api::new(hub, Some(Arc::new(Devices::in_memory())), None)
     }
 
     /// Send a request, and get the HTTP status and the lines of the response.
-    fn send(api: &Api, method: &str, target: &str, body: &str) -> (u16, Vec<Value>) {
+    fn send<B>(api: &Api, method: &str, target: &str, body: B) -> (u16, Vec<Value>)
+    where
+        B: Into<Vec<u8>>,
+    {
         let mut request = Request::new(method, target, Vec::new());
         request.body = body.into();
         let (status, body) = match api.reply(request) {
             Reply::Json(status, body) => (status, body),
             Reply::Lines(body) => (200, body),
-            Reply::Text(_) | Reply::Stream(_) => panic!("unexpected reply"),
+            Reply::Text(_) | Reply::File(..) | Reply::Stream(_) => panic!("unexpected reply"),
         };
         let lines = body.lines().map(|line| serde_json::from_str(line).unwrap());
         (status, lines.collect())
@@ -423,8 +481,75 @@ mod tests {
         assert_eq!(send(&api, "DELETE", &address, "").0, 200);
         assert_eq!(code(&api, "POST", "/v1/devices", "{}"), 40401);
         assert_eq!(code(&api, "POST", "/v1/devices", "x"), 40072);
-        let without_phones = Api::new(Arc::clone(&api.hub), None);
+        let without_phones = Api::new(Arc::clone(&api.hub), None, None);
         assert_eq!(code(&without_phones, "POST", "/v1/devices", phone), 40401);
+    }
+
+    #[test]
+    fn topics_can_have_a_picture() {
+        let folder = Folder::new("api");
+        let api = Api {
+            icons: Some(folder.icons()),
+            ..api()
+        };
+        let png = picture(ImageFormat::Png, 1, 1);
+        let icon = |target: &str, body: &str| {
+            let (_, lines) = send(&api, "POST", target, body);
+            lines.first().unwrap().get("icon").cloned()
+        };
+        assert_eq!(icon("/cron", "1"), None);
+
+        let (status, set) = send(&api, "PUT", "/v1/icons/cron", png.as_slice());
+
+        assert_eq!(status, 200);
+        let set = set.first().unwrap();
+        assert_eq!(set["topic"], "cron");
+        assert_eq!(icon("/cron", "2").as_ref(), Some(&set["url"]));
+        let json = r#"{"topic": "cron", "message": "3"}"#;
+        assert_eq!(icon("/", json).as_ref(), Some(&set["url"]));
+        assert_eq!(
+            icon("/cron?icon=https://a.com/b.png", "").unwrap(),
+            "https://a.com/b.png"
+        );
+        assert_eq!(icon("/builds", "4"), None);
+        let (_, list) = send(&api, "GET", "/v1/icons", "");
+        assert_eq!(list.first().unwrap(), &json!([set]));
+        let request = Request::new("GET", "/icons/cron.png?v=1", Vec::new());
+        let Reply::File(media_type, file) = api.reply(request) else {
+            panic!("not a file");
+        };
+        assert_eq!((media_type, file), ("image/png", png));
+        // These are about a topic that is called "icons".
+        assert_eq!(send(&api, "GET", "/icons/trigger", "").0, 200);
+        assert_eq!(events(&api, "/icons/json?poll=1"), ["message triggered"]);
+
+        assert_eq!(send(&api, "DELETE", "/v1/icons/cron", "").0, 200);
+
+        assert_eq!(icon("/cron", "5"), None);
+        for (method, target, expected) in [
+            ("DELETE", "/v1/icons/cron", 40491),
+            ("PUT", "/v1/icons/cron", 40092),
+            ("PUT", "/v1/icons/v1", 40010),
+            ("PUT", "/v1/icons/a.b", 40401),
+            ("GET", "/icons/cron.png", 40401),
+        ] {
+            assert_eq!(code(&api, method, target, ""), expected, "{target}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_does_not_work_is_explained() {
+        let folder = Folder::new("broken");
+        let api = Api {
+            icons: Some(folder.icons()),
+            ..api()
+        };
+        std::fs::remove_dir(&folder.0).unwrap();
+
+        assert_eq!(code(&api, "GET", "/v1/icons", ""), 50090);
+        // A message is more important than its picture.
+        assert_eq!(send(&api, "POST", "/cron", "1").0, 200);
+        std::fs::create_dir(&folder.0).unwrap();
     }
 
     #[test]
@@ -433,6 +558,10 @@ mod tests {
         let many: Vec<String> = (0..151).map(|number| number.to_string()).collect();
         for (method, target, expected) in [
             ("GET", "/cron", 40401),
+            ("GET", "/v1/icons", 40401),
+            ("PUT", "/v1/icons/cron", 40401),
+            ("DELETE", "/v1/icons/cron", 40401),
+            ("GET", "/icons/cron.png", 40401),
             ("GET", "/cron/ws", 40401),
             ("PATCH", "/cron", 40401),
             ("POST", "/a.b", 40401),

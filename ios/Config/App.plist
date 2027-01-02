@@ -7,6 +7,15 @@
     <!-- The commit that the app is built from, which the settings show next to the version. -->
     <key>GitCommit</key>
     <string>$(GIT_COMMIT)</string>
+    <!-- iOS starts the app in the background to send deletions that could not be sent before. -->
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>$(PRODUCT_BUNDLE_IDENTIFIER).deletions</string>
+    </array>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>fetch</string>
+    </array>
     <!-- Buttons and pictures of messages can have an http:// address in the home network. For the
          rest of the internet, iOS still requires https://. -->
     <key>NSAppTransportSecurity</key>
@@ -14,6 +23,11 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <!-- What the extension uses to give a notification the icon of its message. -->
+    <key>NSUserActivityTypes</key>
+    <array>
+        <string>INSendMessageIntent</string>
+    </array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>sysntfy gets messages and pictures from your home network, and sends your answers there.</string>
 </dict>

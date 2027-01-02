@@ -34,6 +34,9 @@ public enum AnswerStatus: Equatable, Sendable {
 public final class Session {
     /// Messages older than this are deleted from the history.
     public nonisolated static let historyDays = 30
+    /// What to tell the user while ``hasWaitingDeletions``.
+    public nonisolated static let waitingDeletionsText =
+        "Not deleted on your other devices yet. This is done once the server can be reached."
     /// Messages loaded at first, and added by each ``loadOlder()``.
     static let pageLength = 100
 
@@ -48,8 +51,11 @@ public final class Session {
     /// The quiet hours in progress, by topic. The messages that they hide are not in ``unread`` or
     /// ``messages``.
     public private(set) var quietPeriods: [TopicID: QuietPeriod] = [:]
-    /// Why the last deletion did not reach the server, if it failed.
+    /// Why a server refused the last deletion, if it did.
     public private(set) var failedDeletion: String?
+    /// Whether a deletion could not be sent yet, because its server cannot be reached. It is sent
+    /// later, even if the app was closed in between.
+    public private(set) var hasWaitingDeletions = false
     /// Icons and pictures of messages.
     public let images: ImageLoader
     /// Called when messages were deleted or read. The iPhone app then takes their notifications off
@@ -63,6 +69,15 @@ public final class Session {
     }
 
     private var answers: [ActionID: AnswerStatus] = [:]
+    /// The deletions that are on their way right now, and whether the user deleted a newer update of
+    /// the message since. That one may have come to the server after the deletion.
+    private var sending: [Deletion: Bool] = [:]
+    /// How long to wait before each new attempt to send a deletion, for example while the phone
+    /// changes from Wi-Fi to the mobile network. After the last one, it waits for the connection.
+    var deletionRetries: [Duration] = [.seconds(2), .seconds(4), .seconds(8), .seconds(16)]
+    /// How many seconds after the user deleted a message these attempts can start. The device may
+    /// sleep during a pause, and then does not have the newer updates from that time yet.
+    private static let retryTime = 60
     /// Everything that a server sent before this time has arrived.
     private var lastCaughtUp: [Server.ID: Date] = [:]
     /// How many messages to load: none while the history is not on screen.
@@ -157,10 +172,14 @@ public final class Session {
     /// Close the connections until ``resume()``, because iOS stops apps that are not on the screen.
     ///
     /// This also forgets the failures that the user has now seen, so that images are tried again.
-    public func pause() {
+    ///
+    /// - Parameter wasOnScreen: Whether the user could see them
+    public func pause(wasOnScreen: Bool = true) {
         isPaused = true
         connect()
-        forgetFailures()
+        if wasOnScreen {
+            forgetFailures()
+        }
     }
 
     private func forgetFailures() {
@@ -224,6 +243,9 @@ public final class Session {
         quietPeriods = hidesQuietMessages ? configuration.quietPeriods(at: now()) : [:]
         unread = attempt { try store.unread(during: quietPeriods) } ?? unread
         messages = attempt { try store.recent(limit: limit, during: quietPeriods) } ?? messages
+        // Without topics, there is no connection that says when the server can be reached.
+        hasWaitingDeletions = (attempt { try store.deletions(hasFailed: true) } ?? [])
+            .contains { configuration.server($0.server)?.topics.isEmpty == false }
     }
 
     /// Process something that the connection to a server reported.
@@ -233,6 +255,7 @@ public final class Session {
         case .caughtUp:
             statuses[server] = .online
             lastCaughtUp[server] = now()
+            sendDeletions(to: server)
         case .offline(let reason): statuses[server] = .offline(reason)
         case .message(let message):
             attempt {
@@ -288,7 +311,7 @@ public final class Session {
         refresh()
     }
 
-    /// Free the loaded messages, and forget the failed deletion that the user has now seen.
+    /// Free the loaded messages, and forget the refused deletion that the user has now seen.
     public func unloadHistory() {
         limit = 0
         messages = []
@@ -340,26 +363,80 @@ public final class Session {
     /// Delete a loaded message here at once, and on the user's other devices in the background.
     ///
     /// This includes the other updates of the message, because the server deletes them together. If
-    /// the server is not in the settings anymore, the message is only deleted here.
+    /// the server cannot be reached, it gets this later. If it is not in the settings anymore, the
+    /// message is only deleted here.
     public func delete(_ id: String) {
         guard let stored = loaded(id) else { return }
         let message = stored.message
         failedDeletion = nil
-        if let server = configuration.server(stored.server),
-            let request = URLRequest(deleting: message, from: server)
-        {
+        if configuration.server(stored.server) != nil {
+            let deletion = Deletion(message, from: stored.server)
+            let start = time
+            attempt { try store.remember(deletion, at: start) }
+            if sending[deletion] != nil {
+                sending[deletion] = true
+            }
             perform { [self] in
-                do {
-                    try await request.send()
-                } catch {
-                    failedDeletion = error.localizedDescription
+                for pause in deletionRetries {
+                    guard await send(deletion) else { return }
+                    try? await Task.sleep(for: pause)
+                    // If it is too late, this waits for the connection, which first gets what was
+                    // missed.
+                    guard isWaiting(deletion), time - start < Self.retryTime else { return }
                 }
+                _ = await send(deletion)
             }
         }
         attempt { try store.delete(message, from: stored.server) }
         // The clock of the server, which set the time of the message, can be ahead of this one.
         remove([Removal(message, deletedAt: max(time, message.time))])
         refresh()
+    }
+
+    /// Whether a deletion still has to be sent. A newer update of its message ends that.
+    private func isWaiting(_ deletion: Deletion) -> Bool {
+        attempt { try store.deletions() }?.contains(deletion) ?? false
+    }
+
+    /// Tell the server about a deletion, unless that already happens.
+    ///
+    /// - Returns: Whether to try again, because the server cannot be reached, or may not have deleted
+    ///   the last update
+    private func send(_ deletion: Deletion) async -> Bool {
+        guard let server = configuration.server(deletion.server),
+            let request = URLRequest(deletion, to: server), sending[deletion] == nil
+        else { return false }
+        sending[deletion] = false
+        // This runs at the end, whatever that is.
+        defer {
+            sending[deletion] = nil
+            refresh()
+        }
+        do {
+            try await request.send()
+            if sending[deletion] == true { return true }
+        } catch let error where ServerError.isTemporary(error) {
+            attempt { try store.markFailed(deletion) }
+            return true
+        } catch {
+            failedDeletion = error.localizedDescription
+        }
+        attempt { try store.forget(deletion) }
+        return false
+    }
+
+    /// Tell a server about all deletions that are still waiting, one after the other.
+    ///
+    /// This is only right after everything has arrived from the server. Otherwise, it could delete a
+    /// newer update of a message, which would have made the app forget the deletion.
+    private func sendDeletions(to server: Server.ID) {
+        let waiting = (attempt { try store.deletions() } ?? []).filter { $0.server == server }
+        guard !waiting.isEmpty else { return }
+        perform { [self] in
+            for deletion in waiting where isWaiting(deletion) {
+                if await send(deletion) { return }
+            }
+        }
     }
 
     /// Send the request behind a ``MessageButton/send(label:index:)`` in the background.

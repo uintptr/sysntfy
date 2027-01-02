@@ -147,10 +147,187 @@ extension Session {
             #expect(session.unread.count == 1)
             #expect(session.failedDeletion == nil)
 
-            try await eventually { session.failedDeletion != nil }
-
-            session.unloadHistory()
+            try await eventually { session.hasWaitingDeletions }
             #expect(session.failedDeletion == nil)
+        }
+    }
+
+    /// For example, the phone changes from Wi-Fi to the mobile network.
+    @Test func deletionIsTriedAgainAfterAMoment() async throws {
+        try await withDirectory { directory in
+            let server = try await LocalServer(reply: accepted, failures: 2)
+            let session = try Session(directory: directory, isPaused: true)
+            session.deletionRetries = [.milliseconds(1), .milliseconds(1), .seconds(60)]
+            try session.save(configuration(server: server.address))
+            session.loadHistory()
+            session.receive(sample("a"))
+
+            session.delete("a")
+            await session.finish()
+
+            #expect(!session.hasWaitingDeletions)
+            let requests = await server.stop()
+            #expect(requests.count == 3)
+            #expect(requests.allSatisfy { $0.hasPrefix("DELETE /cron/a ") })
+        }
+    }
+
+    @Test func deletionsWaitForTheServerEvenIfTheAppIsClosed() async throws {
+        try await withDirectory { directory in
+            @MainActor func open(_ address: String) throws -> Session {
+                let session = try Session(directory: directory, isPaused: true)
+                session.deletionRetries = []
+                try session.save(configuration(server: address))
+                session.loadHistory()
+                return session
+            }
+            let closed = try open(deadServer)
+            closed.receive(sample("a"), sample("b"), sample("c"))
+            closed.delete("a")
+            closed.delete("b")
+            await closed.finish()
+            #expect(closed.hasWaitingDeletions)
+
+            let server = try await LocalServer(reply: accepted)
+            let session = try open(server.address)
+            #expect(session.hasWaitingDeletions)
+            // The messages from before may not be here yet.
+            session.receive(.online)
+            await session.finish()
+            #expect(session.hasWaitingDeletions)
+            session.receive(.caughtUp)
+            await session.finish()
+
+            #expect(!session.hasWaitingDeletions)
+            session.receive(.caughtUp)
+            await session.finish()
+            let paths = await server.stop().compactMap {
+                $0.split(separator: " ").dropFirst().first
+            }
+            #expect(paths == ["/cron/a", "/cron/b"])
+        }
+    }
+
+    /// The server would delete them together, but the user has not seen the newer one.
+    @Test func newerUpdateOfTheMessageEndsAWaitingDeletion() async throws {
+        try await withDirectory { directory in
+            let server = try await LocalServer(reply: accepted, failures: 1)
+            let session = try Session(directory: directory, isPaused: true)
+            session.deletionRetries = []
+            try session.save(configuration(server: server.address))
+            session.loadHistory()
+            let message = sample("a")
+            var update = sample("b")
+            update.sequenceID = "a"
+            session.receive(message)
+            session.delete("a")
+            await session.finish()
+            #expect(session.hasWaitingDeletions)
+
+            // The server can repeat the message itself.
+            session.receive(message)
+            #expect(session.hasWaitingDeletions)
+            session.receive(update)
+            session.receive(.caughtUp)
+            await session.finish()
+
+            #expect(!session.hasWaitingDeletions)
+            #expect(session.ids == ["b"])
+            #expect(await server.stop().count == 1)
+        }
+    }
+
+    /// Other devices may show it.
+    @Test func newerUpdateFromAnIgnoredTopicAlsoEndsAWaitingDeletion() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            session.deletionRetries = []
+            var settings = try configuration(server: deadServer)
+            try session.save(settings)
+            session.loadHistory()
+            let message = sample("a")
+            var update = sample("b")
+            update.sequenceID = "a"
+            session.receive(message)
+            session.delete("a")
+            await session.finish()
+            settings.first.topics[0].isEnabled = false
+            try session.save(settings)
+
+            // The server can repeat the message itself.
+            session.receive(message)
+            #expect(session.hasWaitingDeletions)
+            session.receive(update)
+
+            #expect(!session.hasWaitingDeletions)
+        }
+    }
+
+    /// The phone slept during the pause, and may have missed a newer update.
+    @Test func deletionWaitsForTheConnectionIfThePauseWasTooLong() async throws {
+        try await withDirectory { directory in
+            let server = try await LocalServer(reply: accepted, failures: 1)
+            var time = Date.now
+            let session = try Session(directory: directory, isPaused: true, now: { time })
+            session.deletionRetries = [.milliseconds(1)]
+            try session.save(configuration(server: server.address))
+            session.loadHistory()
+            session.receive(sample("a"))
+
+            session.delete("a")
+            time += 3600
+            await session.finish()
+            #expect(session.hasWaitingDeletions)
+            session.receive(.caughtUp)
+            await session.finish()
+
+            #expect(!session.hasWaitingDeletions)
+            #expect(await server.stop().count == 2)
+        }
+    }
+
+    /// The server may have got the newer update after the deletion of the older one.
+    @Test func newerUpdateThatIsDeletedDuringADeletionIsSentAgain() async throws {
+        try await withDirectory { directory in
+            let server = try await LocalServer(reply: accepted, delay: 0.1)
+            let session = try Session(directory: directory, isPaused: true)
+            session.deletionRetries = [.milliseconds(1)]
+            try session.save(configuration(server: server.address))
+            session.loadHistory()
+            var update = sample("b")
+            update.sequenceID = "a"
+            session.receive(sample("a"))
+            session.delete("a")
+            _ = try await server.requests.first(1)
+
+            session.receive(update)
+            session.delete("b")
+            await session.finish()
+            session.receive(.caughtUp)
+            await session.finish()
+
+            // Once more, and not each time.
+            #expect(await server.stop().count == 1)
+        }
+    }
+
+    /// The server got the deletion, but its reply was lost.
+    @Test func deletionThatComesBackDoesNotWaitAnymore() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            session.deletionRetries = []
+            try session.save(configuration(server: deadServer))
+            session.loadHistory()
+            session.receive(sample("a"))
+            session.delete("a")
+            await session.finish()
+            #expect(session.hasWaitingDeletions)
+
+            var deletion = sample("deletion")
+            deletion.sequenceID = "a"
+            session.receive(.deletion(deletion))
+
+            #expect(!session.hasWaitingDeletions)
         }
     }
 
@@ -211,6 +388,7 @@ extension Session {
             let now = Int(Date.now.timeIntervalSince1970)
             let clock = Date(timeIntervalSince1970: TimeInterval(now + 5))
             let session = try Session(directory: directory, isPaused: true, now: { clock })
+            session.deletionRetries = []
             try session.save(configuration(server: deadServer))
             session.loadHistory()
             var removed: [Removal] = []
@@ -239,6 +417,7 @@ extension Session {
     @Test func notificationOfADeletedMessageGoesAwayWhateverTheClocksSay() async throws {
         try await withDirectory { directory in
             let session = try Session(directory: directory, isPaused: true)
+            session.deletionRetries = []
             try session.save(configuration(server: deadServer))
             session.loadHistory()
             var removed: [Removal] = []
@@ -268,15 +447,21 @@ extension Session {
         }
     }
 
-    @Test func failedDeletionIsForgottenWhenTheAppIsLeft() async throws {
+    @Test func refusedDeletionIsForgottenWhenTheAppIsLeft() async throws {
         try await withDirectory { directory in
-            let session = try Session(directory: directory)
-            try session.save(configuration(server: deadServer))
+            let server = try await LocalServer(
+                reply: "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            let session = try Session(directory: directory, isPaused: true)
+            try session.save(configuration(server: server.address))
             session.loadHistory()
             session.receive(sample("a"))
             session.delete("a")
-            try await eventually { session.failedDeletion != nil }
+            await session.finish()
+            #expect(session.failedDeletion == "Access denied: check the token.")
+            #expect(!session.hasWaitingDeletions)
 
+            session.pause(wasOnScreen: false)
+            #expect(session.failedDeletion != nil)
             session.pause()
 
             #expect(session.failedDeletion == nil)
@@ -287,6 +472,7 @@ extension Session {
     @Test func everythingTheUserDidCanBeWaitedFor() async throws {
         try await withDirectory { directory in
             let session = try Session(directory: directory)
+            session.deletionRetries = []
             try session.save(configuration(server: deadServer))
             session.loadHistory()
             var question = sample("question")
@@ -298,7 +484,7 @@ extension Session {
             session.pause()
             await session.finish()
 
-            #expect(session.failedDeletion != nil)
+            #expect(session.hasWaitingDeletions)
             #expect(session.answerStatus("question", index: 0) != .sending)
         }
     }
@@ -484,6 +670,7 @@ extension Session {
 
             #expect(session.ids == ["b"])
             #expect(session.failedDeletion == nil)
+            #expect(!session.hasWaitingDeletions)
             #expect(
                 session.answerStatus("b")
                     == .failed(

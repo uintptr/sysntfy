@@ -27,5 +27,8 @@ struct SysntfyApp: App {
                 }
             }
         }
+        .backgroundTask(.appRefresh(AppModel.deletionsTask)) {
+            await delegate.model.sendDeletions()
+        }
     }
 }

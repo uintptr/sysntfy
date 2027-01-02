@@ -48,6 +48,8 @@ struct ServerYml {
     apns_team_id: String,
     #[serde(alias = "apns_bundle_id")]
     apns_bundle_id: String,
+    #[serde(alias = "topic_icon_dir")]
+    topic_icon_dir: Option<PathBuf>,
     #[serde(alias = "log_level")]
     log_level: String,
     /// Everything else.
@@ -72,6 +74,8 @@ pub struct Config {
     pub upstream: Option<String>,
     /// How to send notifications to our own iPhone app.
     pub apns: Option<apns::Settings>,
+    /// Folder with the pictures of topics.
+    pub icons: Option<PathBuf>,
     /// How much to log: "error", "warn", "info", "debug" or "trace".
     pub log_level: String,
     /// Settings in the file that this server does not have.
@@ -91,6 +95,7 @@ impl Default for ServerYml {
             apns_key_id: String::new(),
             apns_team_id: String::new(),
             apns_bundle_id: String::new(),
+            topic_icon_dir: None,
             log_level: "info".to_owned(),
             others: BTreeMap::new(),
         }
@@ -203,6 +208,13 @@ impl Config {
             upstream.is_none() || upstream != base_url,
             "upstream-base-url is this server, which would send each message to itself forever"
         );
+        let icons = file
+            .topic_icon_dir
+            .filter(|folder| !folder.as_os_str().is_empty());
+        ensure!(
+            base_url.is_some() || icons.is_none(),
+            "base-url is missing, which the pictures in topic-icon-dir need"
+        );
         let keep = times::duration(&file.cache_duration)
             .filter(|seconds| *seconds > 0)
             .with_context(|| format!("cache-duration cannot be '{}'", file.cache_duration))?;
@@ -215,6 +227,7 @@ impl Config {
             devices: file.auth_file,
             upstream,
             apns,
+            icons,
             log_level: file.log_level.to_lowercase(),
             unknown: file
                 .others
@@ -277,6 +290,7 @@ mod tests {
             upstream-base-url: https://ntfy.sh
             visitor-request-limit-burst: 60
             web-root: disable
+            topic-icon-dir: /data/icons
             {APNS}"
         ))
         .unwrap();
@@ -299,6 +313,7 @@ mod tests {
                     team_id: "TEAM".to_owned(),
                     bundle_id: "com.example.app".to_owned(),
                 }),
+                icons: Some("/data/icons".into()),
                 log_level: "info".to_owned(),
                 unknown: vec![
                     "visitor-request-limit-burst".to_owned(),
@@ -315,8 +330,8 @@ mod tests {
         assert_eq!(config.listen, ["127.0.0.1:1".parse().unwrap()]);
         assert_eq!(config.keep, 43_200);
         assert_eq!(
-            (config.upstream, config.apns, config.devices),
-            (None, None, None)
+            (config.upstream, config.apns, config.devices, config.icons),
+            (None, None, None, None)
         );
     }
 
@@ -342,12 +357,14 @@ mod tests {
             apns_key_file: /data/key.p8
             apns_key_id: 1234567890
             apns_team_id: TEAM
-            apns_bundle_id: com.example.app",
+            apns_bundle_id: com.example.app
+            topic_icon_dir: icons",
         )
         .unwrap();
 
         assert_eq!(config.messages, Path::new("a.db"));
         assert_eq!(config.devices, Some("b.db".into()));
+        assert_eq!(config.icons, Some("icons".into()));
         assert_eq!(config.apns.unwrap().key_id, "1234567890");
         assert_eq!(config.unknown, Vec::<String>::new());
     }
@@ -410,6 +427,10 @@ mod tests {
             ),
             (
                 "cache-file: a.db\nupstream-base-url: https://ntfy.sh",
+                "base-url is missing",
+            ),
+            (
+                "cache-file: a.db\ntopic-icon-dir: icons",
                 "base-url is missing",
             ),
         ] {
