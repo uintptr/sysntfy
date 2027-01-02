@@ -284,6 +284,7 @@ mod tests {
     use super::*;
     use crate::{
         devices::Devices,
+        documentation::Documentation,
         hub::{Hub, Outlets},
         icons::{
             Icons, SIZE_LIMIT,
@@ -304,7 +305,9 @@ mod tests {
 
     fn start_with(icons: Option<Icons>) -> SocketAddr {
         let hub = Hub::new(Store::in_memory(), 1000, Outlets::default()).unwrap();
-        let api = Arc::new(Api::new(hub, Some(Arc::new(Devices::in_memory())), icons));
+        let devices = Some(Arc::new(Devices::in_memory()));
+        let documentation = Documentation::new("").unwrap();
+        let api = Arc::new(Api::new(hub, devices, icons, documentation));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || serve(&listener, &api));

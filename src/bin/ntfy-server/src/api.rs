@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::{
     devices::{Devices, Registration},
+    documentation::{self, Documentation},
     error::{self, Refusal, RequestError},
     event::{ID_LENGTH, Kind, is_name, now, to_line},
     hub::{Filter, Hub, Interest, Subscription},
@@ -60,6 +61,7 @@ pub struct Api {
     devices: Option<Arc<Devices>>,
     /// The pictures of topics, if there is a folder for them.
     icons: Option<Icons>,
+    documentation: Documentation,
 }
 
 impl From<Refusal> for Reply {
@@ -189,7 +191,13 @@ impl Api {
     /// * `hub` - Where everything happens
     /// * `devices` - The phones, if this server can send to them
     /// * `icons` - The pictures of topics, if there is a folder for them
-    pub fn new<H>(hub: H, devices: Option<Arc<Devices>>, icons: Option<Icons>) -> Self
+    /// * `documentation` - What this describes to people and programs
+    pub fn new<H>(
+        hub: H,
+        devices: Option<Arc<Devices>>,
+        icons: Option<Icons>,
+        documentation: Documentation,
+    ) -> Self
     where
         H: Into<Arc<Hub>>,
     {
@@ -197,6 +205,7 @@ impl Api {
             hub: hub.into(),
             devices,
             icons,
+            documentation,
         }
     }
 
@@ -258,6 +267,13 @@ impl Api {
         // Like `match` in Python, this compares the values and gives names to some of them.
         match (request.method.as_str(), parts.as_slice()) {
             ("GET" | "HEAD", [""]) => Ok(Reply::Text(format!("sysntfy {VERSION}\n"))),
+            ("GET" | "HEAD", ["documentation"]) => {
+                let page = self.documentation.page().into();
+                Ok(Reply::File("text/html; charset=utf-8", page))
+            }
+            ("GET" | "HEAD", ["openapi.json"]) => {
+                Ok(Reply::Json(200, self.documentation.openapi().to_owned()))
+            }
             ("GET" | "HEAD", ["v1", "health"]) => json(&json!({"healthy": true})),
             ("POST", ["v1", "devices"]) => {
                 let devices = self.devices()?;
@@ -290,6 +306,10 @@ impl Api {
             ("GET" | "HEAD", ["icons", name]) => {
                 let (media_type, picture) = self.icons()?.read(name)?;
                 Ok(Reply::File(media_type, picture))
+            }
+            ("GET" | "HEAD", ["documentation", name]) => {
+                let (media_type, content) = documentation::file(name).ok_or(error::NOT_FOUND)?;
+                Ok(Reply::File(media_type, content.to_vec()))
             }
             ("POST" | "PUT", [name, id]) => self.publish(&request, name, Some(sequence(id)?)),
             ("DELETE", [name, id]) | ("GET", [name, id, "delete"]) => {
@@ -333,7 +353,13 @@ mod tests {
 
     fn api() -> Api {
         let hub = Hub::new(Store::in_memory(), 1000, Outlets::default()).unwrap();
-        Api::new(hub, Some(Arc::new(Devices::in_memory())), None)
+        let documentation = Documentation::new("").unwrap();
+        Api::new(
+            hub,
+            Some(Arc::new(Devices::in_memory())),
+            None,
+            documentation,
+        )
     }
 
     /// Send a request, and get the HTTP status and the lines of the response.
@@ -481,7 +507,10 @@ mod tests {
         assert_eq!(send(&api, "DELETE", &address, "").0, 200);
         assert_eq!(code(&api, "POST", "/v1/devices", "{}"), 40401);
         assert_eq!(code(&api, "POST", "/v1/devices", "x"), 40072);
-        let without_phones = Api::new(Arc::clone(&api.hub), None, None);
+        let without_phones = Api {
+            devices: None,
+            ..api
+        };
         assert_eq!(code(&without_phones, "POST", "/v1/devices", phone), 40401);
     }
 
@@ -535,6 +564,28 @@ mod tests {
         ] {
             assert_eq!(code(&api, method, target, ""), expected, "{target}");
         }
+    }
+
+    #[test]
+    fn the_documentation_does_not_take_a_topic_away() {
+        let api = api();
+        let media_type = |target: &str| {
+            let request = Request::new("GET", target, Vec::new());
+            match api.reply(request) {
+                Reply::File(media_type, _) => media_type,
+                _ => panic!("not a file"),
+            }
+        };
+
+        assert_eq!(media_type("/documentation"), "text/html; charset=utf-8");
+        assert_eq!(
+            media_type("/documentation/style.css"),
+            "text/css; charset=utf-8"
+        );
+        assert_eq!(code(&api, "GET", "/documentation/other.css", ""), 40401);
+        assert_eq!(send(&api, "GET", "/openapi.json", "").0, 200);
+        assert_eq!(send(&api, "POST", "/documentation", "1").0, 200);
+        assert_eq!(events(&api, "/documentation/json?poll=1"), ["message 1"]);
     }
 
     #[test]

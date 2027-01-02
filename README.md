@@ -296,3 +296,9 @@ replaces them in the release, and publishes it. From then on, the installer uses
 
 The icon is from [ntfy](https://github.com/binwiederhier/ntfy), under the
 [Apache License 2.0](assets/ntfy-LICENSE).
+
+The documentation of the server uses [Pico CSS](https://picocss.com), under the
+[MIT License](assets/pico-LICENSE), and the fonts
+[Space Grotesk](https://github.com/floriankarsten/space-grotesk) and
+[Hanken Grotesk](https://github.com/marcologous/hanken-grotesk), under the
+SIL Open Font License ([1](assets/space-grotesk-LICENSE), [2](assets/hanken-grotesk-LICENSE)).

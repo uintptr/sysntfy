@@ -17,9 +17,16 @@ your own network.
 - [Listening and polling](https://docs.ntfy.sh/subscribe/api/) as a stream of JSON (`/topic/json`), with
   `since`, `scheduled`, and filters.
 
+**All requests with their arguments** are on the page `/documentation` of the server, such as
+`https://ntfy.example.com/documentation`. The same is at `/openapi.json` for programs, in the
+[OpenAPI](https://www.openapis.org) format. To try out requests, download it, and import the file into a
+program such as [Postman](https://www.postman.com). Web pages such as the Swagger editor can only show it:
+browsers do not let them read anything from this server. That is on purpose, since without logins, every
+page that you visit could otherwise read your topics.
+
 ## What is different from ntfy
 
-- No web page, users, access tokens, limits per visitor, metrics, or UnifiedPush.
+- No web page for messages, users, access tokens, limits per visitor, metrics, or UnifiedPush.
 - No uploads of files, emails, phone calls, or templates. Such messages are refused, instead of arriving
   without them.
 - Listening only works as JSON, not as `/sse`, `/raw`, or `/ws`. In the settings of the official Android
@@ -237,6 +244,7 @@ happens. An event is stored first, and then goes to everyone who listens, so eac
 |---|---|
 | `src/http.rs` | HTTP/1.1, one request per connection |
 | `src/api.rs`, `src/request.rs` | The addresses, and the many ways to write a setting of a message |
+| `openapi.yaml`, `src/documentation.rs`, `web/` | The documentation. Only change `openapi.yaml`, from which the server makes the rest. The tests fail if it does not match the code |
 | `src/publish.rs`, `src/actions.rs`, `src/question.rs` | From a request to a message |
 | `src/hub.rs`, `src/store.rs` | What happens, and ntfy's database of messages |
 | `src/icons.rs` | Pictures of topics |

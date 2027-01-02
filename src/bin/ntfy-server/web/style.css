@@ -1,0 +1,380 @@
+/* The look of the documentation, on top of Pico CSS. The green and the speech bubble are from the logo
+   of ntfy. Each color has a value for light and one for dark. */
+
+@font-face {
+    font-family: "Space Grotesk";
+    src: url("space-grotesk.woff2") format("woff2");
+    font-weight: 300 700;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Hanken Grotesk";
+    src: url("hanken-grotesk.woff2") format("woff2");
+    font-weight: 100 900;
+    font-display: swap;
+}
+
+/* Pico would make everything larger on wide screens. */
+:root {
+    font-size: 100%;
+}
+
+html {
+    /* The same on both sides of everything, with at most 76rem between them. */
+    --side: max(1rem, calc((100vw - 76rem) / 2));
+    --paper: light-dark(#ffffff, #0e1614);
+    --ink: light-dark(#14211e, #dce8e4);
+    --soft: light-dark(#50625d, #93a8a2);
+    --line: light-dark(#d5dfdc, #26352f);
+    --field: light-dark(#eef4f2, #17231f);
+    --link: light-dark(#1f6f60, #6fd0bb);
+    --get: light-dark(#1a5fa8, #84b9f0);
+    --post: light-dark(#1f6f60, #6fd0bb);
+    --put: light-dark(#8f5200, #f0b45e);
+    --delete: light-dark(#b3261e, #f59a92);
+    background: var(--paper);
+    scroll-behavior: smooth;
+    scroll-padding-top: 1.5rem;
+}
+
+body {
+    --pico-font-family: "Hanken Grotesk", system-ui, sans-serif;
+    --pico-color: var(--ink);
+    --pico-background-color: var(--paper);
+    --pico-muted-border-color: var(--line);
+    --pico-table-border-color: var(--line);
+    --pico-code-background-color: var(--field);
+    --pico-code-color: var(--ink);
+    --pico-primary: var(--link);
+    --pico-primary-hover: var(--ink);
+    --pico-primary-underline: color-mix(in srgb, var(--link) 40%, transparent);
+    --pico-typography-spacing-vertical: 0.75rem;
+    color: var(--ink);
+    font-family: var(--pico-font-family);
+    font-size: 1.0625rem;
+    line-height: 1.55;
+}
+
+h1,
+h2,
+h3 {
+    color: inherit;
+    font-family: "Space Grotesk", system-ui, sans-serif;
+    font-weight: 600;
+    line-height: 1.15;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+}
+
+code {
+    padding: 0.1em 0.35em;
+    font-size: 0.875em;
+    overflow-wrap: anywhere;
+}
+
+pre {
+    padding: 1rem 1.25rem;
+    border-radius: 0.75rem;
+}
+
+pre > code {
+    padding: 0;
+    font-size: 0.875rem;
+    line-height: 1.6;
+    overflow-wrap: normal;
+}
+
+body > header,
+body > main,
+body > footer {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+}
+
+/* The top, with the command in the speech bubble */
+
+body > header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    gap: 2rem clamp(2rem, 5vw, 5rem);
+    align-items: center;
+    padding: clamp(2rem, 5vw, 4rem) var(--side);
+    background: linear-gradient(135deg, #123f37, #2c7a6a);
+    --pico-code-background-color: #ffffff22;
+    --pico-code-color: #ffffff;
+    --pico-color: #ffffff;
+    --pico-primary: #ffffff;
+    --pico-primary-hover: #ffffff;
+    --pico-primary-underline: #ffffff88;
+    color: #ffffff;
+}
+
+body > header h1 {
+    margin: 0 0 0.5rem;
+    font-size: clamp(2.25rem, 4.5vw, 3.25rem);
+}
+
+body > header > div > p:first-of-type {
+    font-size: 1.25rem;
+    line-height: 1.35;
+}
+
+body > header footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.5rem;
+    margin-top: 1.5rem;
+}
+
+#theme {
+    width: auto;
+    margin: 0;
+    padding: 0.4rem 1rem;
+    border: 2px solid #ffffff;
+    border-radius: 2rem;
+    background: none;
+    color: #ffffff;
+    font-size: 1rem;
+}
+
+.bubble {
+    position: relative;
+    padding: 1.5rem;
+    border: 6px solid #ffffff;
+    border-radius: 1.75rem 1.75rem 1.75rem 0;
+    background: #0b2a24;
+}
+
+.bubble pre {
+    margin: 0;
+    padding: 0;
+    background: none;
+}
+
+/* The list of everything, and next to it everything */
+
+.columns {
+    display: grid;
+    grid-template-columns: 15rem minmax(0, 1fr);
+    gap: clamp(2rem, 5vw, 5rem);
+    padding: 0 var(--side) 6rem;
+}
+
+nav {
+    display: block;
+    position: sticky;
+    top: 0;
+    align-self: start;
+    max-height: 100vh;
+    padding: 2.5rem 0;
+    overflow-y: auto;
+    font-size: 0.9375rem;
+}
+
+nav > a {
+    display: block;
+    margin: 1.25rem 0 0.25rem;
+    color: var(--ink);
+    font-weight: 700;
+    text-decoration: none;
+}
+
+nav ul,
+nav ul:first-of-type,
+nav li {
+    display: block;
+    margin: 0;
+    padding: 0;
+}
+
+nav li a {
+    display: block;
+    margin: 0;
+    padding: 0.2rem 0;
+    color: var(--soft);
+    text-decoration: none;
+}
+
+nav a:hover {
+    color: var(--link);
+}
+
+section {
+    margin: 0;
+    padding-top: 2.5rem;
+}
+
+section > h2 {
+    margin: 0 0 0.5rem;
+    font-size: 2rem;
+}
+
+article {
+    margin: 2rem 0 0;
+    padding: 1.75rem 0 0;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+}
+
+article h3 {
+    margin: 0 0 0.5rem;
+    font-size: 1.375rem;
+}
+
+article h4 {
+    margin: 1.5rem 0 0.25rem;
+    color: var(--ink);
+    font-size: 1.0625rem;
+}
+
+.route {
+    margin: 0 0 0.35rem;
+    font-size: 1.0625rem;
+}
+
+.route code {
+    padding: 0;
+    background: none;
+    font-size: 1em;
+}
+
+.route b {
+    display: inline-block;
+    min-width: 4.5rem;
+    color: var(--get);
+}
+
+.route .POST {
+    color: var(--post);
+}
+
+.route .PUT {
+    color: var(--put);
+}
+
+.route .DELETE {
+    color: var(--delete);
+}
+
+.also {
+    color: var(--soft);
+    font-size: 0.9375rem;
+}
+
+table {
+    margin: 0.5rem 0 1rem;
+}
+
+th,
+td {
+    padding: 0.75rem 1rem 0.75rem 0;
+    background: none;
+    vertical-align: top;
+}
+
+th {
+    width: 11rem;
+    font-weight: 400;
+}
+
+th > code:first-child {
+    padding: 0;
+    background: none;
+    font-size: 0.9375rem;
+    font-weight: 700;
+}
+
+th small,
+.kind {
+    display: block;
+    color: var(--soft);
+    font-size: 0.875rem;
+}
+
+.kind {
+    width: 7.5rem;
+}
+
+td p,
+td ul {
+    margin: 0;
+}
+
+tr:last-child > * {
+    border-bottom: 0;
+}
+
+td small {
+    display: inline-block;
+    margin: 0.35rem 1.25rem 0 0;
+    color: var(--soft);
+    font-size: 0.875rem;
+}
+
+@media (max-width: 56rem) {
+    body > header,
+    .columns {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .columns {
+        gap: 0;
+    }
+
+    /* Only the sections, in one row */
+    nav {
+        display: flex;
+        position: static;
+        flex-wrap: wrap;
+        justify-content: start;
+        gap: 0.5rem 1.25rem;
+        padding: 1.25rem 0 0;
+    }
+
+    nav > a {
+        margin: 0;
+        color: var(--link);
+    }
+
+    nav ul,
+    nav ul:first-of-type {
+        display: none;
+    }
+}
+
+/* Each row becomes a block, since there is no space for columns */
+@media (max-width: 40rem) {
+    .bubble {
+        padding: 1rem;
+    }
+
+    tr {
+        display: block;
+        padding: 0.75rem 0;
+        border-bottom: 1px solid var(--line);
+    }
+
+    th,
+    td {
+        display: block;
+        width: auto;
+        padding: 0 0 0.25rem;
+        border: 0;
+    }
+
+    tr:last-child {
+        border-bottom: 0;
+    }
+
+    th {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0 0.75rem;
+    }
+}

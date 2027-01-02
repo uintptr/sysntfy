@@ -5,6 +5,7 @@ mod api;
 mod apns;
 mod config;
 mod devices;
+mod documentation;
 mod error;
 mod event;
 mod http;
@@ -35,6 +36,7 @@ use crate::{
     api::Api,
     config::Config,
     devices::Devices,
+    documentation::Documentation,
     hub::{Hub, Outlets},
     icons::Icons,
     store::Store,
@@ -146,7 +148,8 @@ fn run(config: &Config) -> anyhow::Result<()> {
         },
     );
     let phones = devices.filter(|_| config.apns.is_some());
-    let api = Arc::new(Api::new(Arc::clone(&hub), phones, icons));
+    let documentation = Documentation::new(&config.base_url)?;
+    let api = Arc::new(Api::new(Arc::clone(&hub), phones, icons, documentation));
     thread::spawn(move || http::serve(&listener, &api));
     let clock = Arc::clone(&hub);
     thread::spawn(move || run_clock(&clock));

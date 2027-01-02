@@ -1,0 +1,1064 @@
+# All requests that the server understands, in the standard format for that:
+# https://spec.openapis.org/oas/v3.1.1.html
+#
+# The server makes /documentation and /openapi.json from this file. It fills in the version, and its
+# own address under "servers" and in place of https://ntfy.example.com, if server.yml has a base-url.
+# Three fields are not from the standard, which allows others that start with "x-":
+#
+# - x-aliases: other names of an argument
+# - x-also: other requests that do the same
+# - x-codeSamples: examples, which other programs also know under this name
+#
+# The tests in src/documentation.rs send these requests, and compare the arguments with the code.
+openapi: "3.1.1"
+info:
+  title: sysntfy server
+  summary: Send and receive notifications with simple requests
+  x-codeSamples:
+    - lang: Shell
+      source: |
+        # With headers
+        curl -H "Title: Backup finished" -d "42 GB" \
+            https://ntfy.example.com/backups
+
+        # In the address, where curl puts it because of -G
+        curl -G https://ntfy.example.com/backups/trigger \
+            -d "title=Backup+finished&message=42+GB"
+
+        # As JSON
+        curl https://ntfy.example.com -d '{
+          "topic": "backups",
+          "title": "Backup finished",
+          "message": "42 GB"
+        }'
+  version: "0"
+  description: |
+    A message goes to a topic, and everyone who listens to the topic gets it. A topic is there as soon
+    as somebody uses it. There are no logins: whoever can reach this server can read and write
+    everything.
+
+    There are three ways to send the arguments below:
+
+    - **in the address**, as in `?title=Hello`. The names are in lower case there.
+    - **as a header**, as in `Title: Hello` or `X-Title: Hello`. Upper and lower case are the same. If
+      an argument is in both places, the header counts.
+    - **as JSON**, for messages that are sent to `/`.
+
+    To switch something on, use `yes`, `true` or `1`. Everything else switches it off.
+
+    Most of this is the same as in [ntfy](https://docs.ntfy.sh/publish/). Questions and the pictures of
+    topics are only here.
+# This means the server that the file is from.
+servers:
+  - url: /
+# There are no logins.
+security: []
+tags:
+  - name: Send
+    description: Messages, with everything that a notification can have.
+  - name: Listen
+    description: Messages as they arrive, and those of the last days.
+  - name: Change
+    description: |
+      What happens to a message after it was sent. This goes to everyone who listens, so a notification
+      that is deleted on one device goes away on all of them.
+
+      Each message has a sequence ID, which all its updates share. Without one of your own, it is the
+      `id` of the message.
+  - name: Pictures of topics
+    description: |
+      Messages without an `icon` get the picture of their topic. These requests only exist if
+      `topic-icon-dir` is set in `server.yml`.
+  - name: iPhones
+    description: |
+      For the sysntfy app, which gets notifications through Apple. These requests only exist if the
+      settings that start with `apns-` are set in `server.yml`.
+  - name: Server
+    description: About the server itself.
+
+paths:
+  /{topic}:
+    post:
+      tags: [Send]
+      operationId: publish
+      summary: Send a message
+      description: The body is the text, with up to 4096 bytes.
+      x-also: ["PUT /{topic}"]
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -H "Title: Backup finished" -H "Tags: floppy_disk" \
+                -d "42 GB in 12 minutes" https://ntfy.example.com/backups
+      parameters: &message-parameters
+        - $ref: "#/components/parameters/topic"
+        - $ref: "#/components/parameters/title"
+        - $ref: "#/components/parameters/message"
+        - $ref: "#/components/parameters/priority"
+        - $ref: "#/components/parameters/tags"
+        - $ref: "#/components/parameters/markdown"
+        - $ref: "#/components/parameters/click"
+        - $ref: "#/components/parameters/icon"
+        - $ref: "#/components/parameters/actions"
+        - $ref: "#/components/parameters/attach"
+        - $ref: "#/components/parameters/filename"
+        - $ref: "#/components/parameters/delay"
+        - $ref: "#/components/parameters/sequence-id"
+        - $ref: "#/components/parameters/cache"
+        - $ref: "#/components/parameters/firebase"
+      requestBody: &text-body
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses: &event-responses
+        "200":
+          description: What everyone who listens gets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        default:
+          $ref: "#/components/responses/Error"
+  /{topic}/trigger:
+    get:
+      tags: [Send]
+      operationId: trigger
+      summary: Send a message with only an address
+      description: For programs that can only open an address.
+      x-also: ["GET /{topic}/publish", "GET /{topic}/send"]
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl "https://ntfy.example.com/doorbell/trigger?title=Door&message=Someone+is+there"
+      parameters: *message-parameters
+      responses: *event-responses
+  /:
+    post:
+      tags: [Send]
+      operationId: publishJson
+      summary: Send a message as JSON
+      description: |
+        The topic is in the JSON too. This is the easiest way to ask a question: whoever answers
+        first decides, and the answer goes to everyone who listens.
+      x-also: ["PUT /"]
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl https://ntfy.example.com -d '{
+              "topic": "deploy",
+              "title": "Version 1.2",
+              "message": "Install the update now?",
+              "priority": 4,
+              "actions": [{"action": "question", "choices": ["Yes", "No"], "timeout": 300}]
+            }'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Message"
+      responses: *event-responses
+    get:
+      tags: [Server]
+      operationId: version
+      summary: Get the version
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl https://ntfy.example.com
+      responses:
+        "200":
+          description: Name and version of the server
+          content:
+            text/plain:
+              schema:
+                type: string
+  /{topics}/json:
+    get:
+      tags: [Listen]
+      operationId: listen
+      summary: Get messages
+      description: |
+        Each line of the response is an event. It does not end, and new events arrive as they happen,
+        unless `poll` is on. The first event is `open`. After old ones there is a `keepalive`, and then
+        another one every 45 seconds.
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -N "https://ntfy.example.com/backups,deploy/json?since=1h"
+      parameters:
+        - $ref: "#/components/parameters/topics"
+        - $ref: "#/components/parameters/since"
+        - $ref: "#/components/parameters/poll"
+        - $ref: "#/components/parameters/scheduled"
+        - $ref: "#/components/parameters/only-id"
+        - $ref: "#/components/parameters/only-message"
+        - $ref: "#/components/parameters/only-title"
+        - $ref: "#/components/parameters/only-priority"
+        - $ref: "#/components/parameters/only-tags"
+      responses:
+        "200":
+          description: One [event](#Event) in each line
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+              example: |
+                {"id":"Kx0Vb2nRwq8L","time":1767366000,"event":"open","topic":"backups,deploy"}
+                {"id":"hwQ2YpKdmgT5","time":1767365100,"expires":1767408300,"event":"message","topic":"backups","title":"Backup finished","message":"42 GB in 12 minutes","tags":["floppy_disk"]}
+                {"id":"u7RcE1sXz4Hd","time":1767366000,"event":"keepalive","topic":"backups,deploy"}
+        default:
+          $ref: "#/components/responses/Error"
+  /{topic}/{sequence_id}:
+    post:
+      tags: [Change]
+      operationId: update
+      summary: Update a message
+      description: |
+        The new message takes the place of the old one, also if that one is still waiting for its
+        time. If there is no message with this sequence ID, this is the first one.
+      x-also: ["PUT /{topic}/{sequence_id}"]
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -d "Copied 10 of 42 GB" https://ntfy.example.com/backups/nightly
+            curl -d "Copied 20 of 42 GB" https://ntfy.example.com/backups/nightly
+      parameters:
+        - $ref: "#/components/parameters/topic"
+        - $ref: "#/components/parameters/sequence_id"
+        - $ref: "#/components/parameters/title"
+        - $ref: "#/components/parameters/message"
+        - $ref: "#/components/parameters/priority"
+        - $ref: "#/components/parameters/tags"
+        - $ref: "#/components/parameters/markdown"
+        - $ref: "#/components/parameters/click"
+        - $ref: "#/components/parameters/icon"
+        - $ref: "#/components/parameters/actions"
+        - $ref: "#/components/parameters/attach"
+        - $ref: "#/components/parameters/filename"
+        - $ref: "#/components/parameters/delay"
+        - $ref: "#/components/parameters/cache"
+        - $ref: "#/components/parameters/firebase"
+      requestBody: *text-body
+      responses: *event-responses
+    delete:
+      tags: [Change]
+      operationId: delete
+      summary: Delete a message
+      description: |
+        Its notification goes away everywhere. A message that is still waiting for its time is not sent.
+      x-also: ["GET /{topic}/{sequence_id}/delete"]
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -X DELETE https://ntfy.example.com/backups/nightly
+      parameters: &about-message
+        - $ref: "#/components/parameters/topic"
+        - $ref: "#/components/parameters/sequence_id"
+      responses: *event-responses
+  /{topic}/{sequence_id}/clear:
+    put:
+      tags: [Change]
+      operationId: clear
+      summary: Mark a message as read
+      description: Its notification goes away everywhere, but the message stays in the history.
+      x-also:
+        - "GET /{topic}/{sequence_id}/clear"
+        - "PUT /{topic}/{sequence_id}/read"
+        - "GET /{topic}/{sequence_id}/read"
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -X PUT https://ntfy.example.com/backups/nightly/clear
+      parameters: *about-message
+      responses: *event-responses
+  /{topic}/{id}/answer:
+    post:
+      tags: [Change]
+      operationId: answer
+      summary: Answer a question
+      description: |
+        Only the first answer counts. Everyone who listens gets it as a `message_clear` event, whose
+        `message` is the answer as text. To wait for it, listen with the `id` of the question as
+        `since`.
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl https://ntfy.example.com/deploy/hwQ2YpKdmgT5/answer -d '{"choices": ["Yes"]}'
+      parameters:
+        - $ref: "#/components/parameters/topic"
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Answer"
+      responses:
+        "200":
+          description: The answer, as everyone gets it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "404":
+          description: There is no such question
+          content: &error-content
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Someone else was faster
+          content: *error-content
+        "410":
+          description: Its time is over, or it was deleted or changed
+          content: *error-content
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/icons:
+    get:
+      tags: [Pictures of topics]
+      operationId: listIcons
+      summary: List the pictures
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl https://ntfy.example.com/v1/icons
+      responses:
+        "200":
+          description: The topics that have a picture, in alphabetical order
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Icon"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/icons/{topic}:
+    put:
+      tags: [Pictures of topics]
+      operationId: setIcon
+      summary: Set the picture of a topic
+      description: |
+        The body is a PNG or JPEG file with at most 1024 by 1024 pixels and 1 MB. A square with at least
+        180 by 180 pixels looks best.
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -T disk.png https://ntfy.example.com/v1/icons/backups
+      parameters:
+        - $ref: "#/components/parameters/topic"
+      requestBody:
+        required: true
+        content:
+          image/png: {}
+          image/jpeg: {}
+      responses:
+        "200":
+          description: The picture with its address
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Icon"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [Pictures of topics]
+      operationId: deleteIcon
+      summary: Delete the picture of a topic
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -X DELETE https://ntfy.example.com/v1/icons/backups
+      parameters:
+        - $ref: "#/components/parameters/topic"
+      responses: &success-responses
+        "200":
+          description: It is gone
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        default:
+          $ref: "#/components/responses/Error"
+  /icons/{file}:
+    get:
+      tags: [Pictures of topics]
+      operationId: getIcon
+      summary: Get a picture
+      description: This is the address that messages have as their `icon`.
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -O https://ntfy.example.com/icons/backups.png
+      parameters:
+        - $ref: "#/components/parameters/file"
+      responses:
+        "200":
+          description: The picture
+          content:
+            image/png: {}
+            image/jpeg: {}
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/devices:
+    post:
+      tags: [iPhones]
+      operationId: register
+      summary: Register a phone
+      description: |
+        The app does this with every change of its token or its topics. All topics are in each request,
+        and take the place of the earlier ones.
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl https://ntfy.example.com/v1/devices -d '{
+              "fid": "80c1f0d2a7",
+              "platform": "apns",
+              "version": "1.0.0",
+              "delivery": "device",
+              "topics": [{"topic": "backups"}]
+            }'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Registration"
+      responses:
+        "200":
+          description: The phone is registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Registered"
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/devices/{device}:
+    delete:
+      tags: [iPhones]
+      operationId: unregister
+      summary: Forget a phone
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -X DELETE https://ntfy.example.com/v1/devices/d_Xq3LrT9vBn2KsWm7YcHf5ZpA
+      parameters:
+        - $ref: "#/components/parameters/device"
+      responses: *success-responses
+  /v1/health:
+    get:
+      tags: [Server]
+      operationId: health
+      summary: Find out whether the server works
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl https://ntfy.example.com/v1/health
+      responses:
+        "200":
+          description: It works
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /documentation:
+    get:
+      tags: [Server]
+      operationId: documentation
+      summary: Get this page
+      responses:
+        "200":
+          description: The page
+          content:
+            text/html:
+              schema:
+                type: string
+  /openapi.json:
+    get:
+      tags: [Server]
+      operationId: openapi
+      summary: Get this documentation for programs
+      description: |
+        The format is [OpenAPI](https://www.openapis.org), from which other programs can make forms to try
+        out requests, or code for many languages.
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl https://ntfy.example.com/openapi.json
+      responses:
+        "200":
+          description: The documentation
+          content:
+            application/json:
+              schema:
+                type: object
+
+components:
+  parameters:
+    topic:
+      name: topic
+      in: path
+      required: true
+      description: &topic Name of the topic. It has up to 64 letters, digits, `-` and `_`.
+      schema:
+        type: string
+      example: backups
+    topics:
+      name: topics
+      in: path
+      required: true
+      description: Names of up to 150 topics, with commas between them.
+      schema:
+        type: string
+      example: backups,deploy
+    sequence_id:
+      name: sequence_id
+      in: path
+      required: true
+      description: Sequence ID of the message. It has up to 64 letters, digits, `-` and `_`.
+      schema:
+        type: string
+      example: nightly
+    id:
+      name: id
+      in: path
+      required: true
+      description: The `id` of the message with the question.
+      schema:
+        type: string
+      example: hwQ2YpKdmgT5
+    file:
+      name: file
+      in: path
+      required: true
+      description: The topic with `.png` or `.jpg`.
+      schema:
+        type: string
+      example: backups.png
+    device:
+      name: device
+      in: path
+      required: true
+      description: The `id` from the registration.
+      schema:
+        type: string
+      example: d_Xq3LrT9vBn2KsWm7YcHf5ZpA
+
+    title:
+      name: title
+      in: query
+      x-aliases: [x-title, t]
+      description: &title Title, with up to 1024 bytes.
+      schema:
+        type: string
+      example: Backup finished
+    message:
+      name: message
+      in: query
+      x-aliases: [x-message, m]
+      description: |
+        The text, if the body is empty. `\n` starts a new line. Without any text, it is "triggered".
+      schema:
+        type: string
+      example: 42 GB in 12 minutes
+    priority:
+      name: priority
+      in: query
+      x-aliases: [x-priority, prio, p]
+      description: |
+        How important it is: a number from 1 to 5, or its name, which is `min`, `low`, `default`, `high`, or
+        `max`. `urgent` is the same as `max`.
+      schema:
+        type: string
+        default: "3"
+      example: high
+    tags:
+      name: tags
+      in: query
+      x-aliases: [x-tags, tag, ta]
+      description: |
+        Tags with commas between them, with up to 512 bytes together. The apps show the
+        [names of emojis](https://docs.ntfy.sh/emojis/) as emojis.
+      schema:
+        type: string
+      example: floppy_disk,nas
+    markdown:
+      name: markdown
+      in: query
+      x-aliases: [x-markdown, md]
+      description: |
+        Whether the text is Markdown. The header `Content-Type: text/markdown` does the same.
+      schema: &switch
+        type: string
+        enum: ["yes", "no"]
+        default: "no"
+      example: "yes"
+    click:
+      name: click
+      in: query
+      x-aliases: [x-click]
+      description: &click Address that a tap on the notification opens.
+      schema:
+        type: string
+      example: https://nas.example.com
+    icon:
+      name: icon
+      in: query
+      x-aliases: [x-icon]
+      description: &icon Address of a PNG or JPEG picture. Without one, it is the picture of the topic.
+      schema:
+        type: string
+      example: https://nas.example.com/icon.png
+    actions:
+      name: actions
+      in: query
+      x-aliases: [x-actions, action]
+      description: |
+        Up to 3 buttons, with semicolons between them. The parts of each one are its `action`, its
+        `label`, its `url` or `value`, and then other fields of an [action](#Action) as `name=value`. A
+        list in JSON works too, and is the only way to ask a question here.
+      schema:
+        type: string
+      example: view, Open the log, https://nas.example.com/log, clear=true; copy, Copy the code, 1234
+    attach:
+      name: attach
+      in: query
+      x-aliases: [x-attach, a]
+      description: &attach Address of a file to show with the message. The server does not store files.
+      schema:
+        type: string
+      example: https://nas.example.com/log.txt
+    filename:
+      name: filename
+      in: query
+      x-aliases: [x-filename, file, f]
+      description: &filename Name of that file. Without one, it is the end of its address.
+      schema:
+        type: string
+      example: backup.txt
+    delay:
+      name: delay
+      in: query
+      x-aliases: [x-delay, x-at, at, x-in, in]
+      description: &delay |
+        When to send it, from 10 seconds to 3 days from now: as a duration (`30m`, `2 days`), in seconds
+        since 1970, or as a time such as `2027-01-31T10:00:00Z`.
+      schema:
+        type: string
+      example: 30m
+    sequence-id:
+      name: sequence-id
+      in: query
+      x-aliases: [x-sequence-id, sid]
+      description: &sequence-id |
+        Name that this message and its updates share. It has up to 64 letters, digits, `-` and `_`.
+        Without one, it is the `id` of the message.
+      schema:
+        type: string
+      example: nightly
+    cache:
+      name: cache
+      in: query
+      x-aliases: [x-cache]
+      description: &cache |
+        With `no`, the server does not store the message, so only those get it who are listening right now.
+        This does not work with `delay` or questions.
+      schema: &switch-off
+        type: string
+        enum: ["yes", "no"]
+        default: "yes"
+    firebase:
+      name: firebase
+      in: query
+      x-aliases: [x-firebase]
+      description: &firebase |
+        With `no`, iPhones with the sysntfy app get no notification. The name is from ntfy, and this server
+        does not use Firebase.
+      schema: *switch-off
+      example: "no"
+
+    since:
+      name: since
+      in: query
+      x-aliases: [x-since, si]
+      description: |
+        Where to start with old messages: with `all`, the `latest` or `none`, after the message with an
+        `id`, after a time in seconds since 1970, or a duration ago (`10m`). Without this, there are none,
+        or all with `poll`.
+      schema:
+        type: string
+      example: 1h
+    poll:
+      name: poll
+      in: query
+      x-aliases: [x-poll, po]
+      description: Whether to end after the old messages.
+      schema: *switch
+      example: "yes"
+    scheduled:
+      name: scheduled
+      in: query
+      x-aliases: [x-scheduled, sched]
+      description: Whether old messages include those that are still waiting for their time.
+      schema: *switch
+      example: "yes"
+    only-id:
+      name: id
+      in: query
+      x-aliases: [x-id]
+      description: Only the event with this `id`.
+      schema:
+        type: string
+      example: hwQ2YpKdmgT5
+    only-message:
+      name: message
+      in: query
+      x-aliases: [x-message, m]
+      description: Only events with exactly this text.
+      schema:
+        type: string
+      example: 42 GB in 12 minutes
+    only-title:
+      name: title
+      in: query
+      x-aliases: [x-title, t]
+      description: Only events with exactly this title.
+      schema:
+        type: string
+      example: Backup finished
+    only-priority:
+      name: priority
+      in: query
+      x-aliases: [x-priority, prio, p]
+      description: Only events with one of these priorities, with commas between them.
+      schema:
+        type: string
+      example: high,urgent
+    only-tags:
+      name: tags
+      in: query
+      x-aliases: [x-tags, tag, ta]
+      description: Only events that have all of these tags, with commas between them.
+      schema:
+        type: string
+      example: floppy_disk,nas
+
+  responses:
+    Error:
+      description: Why it did not work
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Event:
+      type: object
+      description: Something that happened in a topic. Fields that are empty are left out.
+      required: [id, time, event, topic]
+      properties:
+        id:
+          type: string
+          description: Random name of the event. For a message, this is also the one of the message.
+        sequence_id:
+          type: string
+          description: The message that this is about, unless it is a new one.
+        time:
+          type: integer
+          description: When it happened, or will, in seconds since 1970.
+        expires:
+          type: integer
+          description: When the server forgets it, in seconds since 1970.
+        event:
+          type: string
+          enum: [open, keepalive, message, message_delete, message_clear]
+          description: |
+            What happened. `message_clear` means that a message was read, or that its question was answered
+            or closed.
+        topic:
+          type: string
+          description: Where it happened.
+        title:
+          type: string
+          description: Title of the message.
+        message:
+          type: string
+          description: Text of the message, or the answer to a question.
+        priority:
+          type: integer
+          description: From 1 to 5. If it is missing, it is 3.
+        tags:
+          type: array
+          items:
+            type: string
+          description: Tags of the message.
+        click:
+          type: string
+          description: Address that a tap on the notification opens.
+        icon:
+          type: string
+          description: Address of a picture.
+        actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Action"
+          description: Buttons, a question, or the answer.
+        attachment:
+          $ref: "#/components/schemas/Attachment"
+          description: A file that is somewhere else.
+        content_type:
+          type: string
+          description: It is `text/markdown`, or missing for normal text.
+    Message:
+      type: object
+      description: A message to send. Only the topic is required.
+      required: [topic]
+      properties:
+        topic:
+          type: string
+          description: *topic
+        title:
+          type: string
+          description: *title
+        message:
+          type: string
+          description: The text. Without one, it is "triggered".
+        priority:
+          type: integer
+          default: 3
+          description: How important it is, from 1 to 5.
+        tags:
+          type: array
+          items:
+            type: string
+          description: Tags, with up to 512 bytes together.
+        markdown:
+          type: boolean
+          default: false
+          description: Whether the text is Markdown.
+        click:
+          type: string
+          description: *click
+        icon:
+          type: string
+          description: *icon
+        actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Action"
+          description: Up to 3 buttons, of which one can be a question.
+        attach:
+          type: string
+          description: *attach
+        filename:
+          type: string
+          description: *filename
+        delay:
+          type: string
+          description: *delay
+        sequence_id:
+          type: string
+          description: *sequence-id
+        cache:
+          type: string
+          enum: ["yes", "no"]
+          default: "yes"
+          description: *cache
+        firebase:
+          type: string
+          enum: ["yes", "no"]
+          default: "yes"
+          description: *firebase
+    Action:
+      type: object
+      description: |
+        A button, a question, or an answer. Besides `action`, a button needs a `label`. The server adds
+        `id` and `deadline`.
+      required: [action]
+      properties:
+        id:
+          type: string
+          description: Random name of the action.
+        action:
+          type: string
+          enum: [view, http, broadcast, copy, question, answer]
+          description: |
+            `view` opens an address, `http` sends a request, `broadcast` starts something on Android, and
+            `copy` copies a text. `question` asks something, and `answer` is in the event with the answer.
+        label:
+          type: string
+          description: Text on the button.
+        clear:
+          type: boolean
+          default: false
+          description: Whether the notification goes away after this.
+        url:
+          type: string
+          description: "For `view` and `http`: the address."
+        method:
+          type: string
+          description: "For `http`: method of the request, such as `PUT`."
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: "For `http`: headers of the request."
+        body:
+          type: string
+          description: "For `http`: body of the request."
+        intent:
+          type: string
+          description: "For `broadcast`: the Android intent."
+        extras:
+          type: object
+          additionalProperties:
+            type: string
+          description: "For `broadcast`: values for the intent."
+        value:
+          type: string
+          description: "For `copy`: the text. For `answer`: what was typed."
+        choices:
+          type: array
+          items:
+            type: string
+          description: |
+            For `question`: up to 10 answers to choose from, with up to 100 characters each. For `answer`:
+            what was chosen.
+        multiple:
+          type: boolean
+          default: false
+          description: "For `question`: whether more than one can be chosen."
+        text:
+          type: boolean
+          default: false
+          description: "For `question`: whether the answer can be typed. It needs this or `choices`."
+        timeout:
+          type: integer
+          description: |
+            For `question`: how many seconds it can be answered. Without this, that is as long as the server
+            has the message.
+        deadline:
+          type: integer
+          description: "For `question`: when that is over, in seconds since 1970."
+    Attachment:
+      type: object
+      description: A file that is somewhere else. This server only fills in `name` and `url`.
+      required: [name, url]
+      properties:
+        name:
+          type: string
+          description: Name of the file.
+        type:
+          type: string
+          description: Its media type.
+        size:
+          type: integer
+          description: Its size in bytes.
+        expires:
+          type: integer
+          description: When it is deleted, in seconds since 1970.
+        url:
+          type: string
+          description: Where it is.
+    Answer:
+      type: object
+      description: One or more of the choices, something typed, or both, as far as the question allows it.
+      properties:
+        choices:
+          type: array
+          items:
+            type: string
+          description: The choices, exactly as they are in the question.
+        text:
+          type: string
+          description: What was typed.
+    Icon:
+      type: object
+      description: The picture of a topic.
+      required: [topic, url]
+      properties:
+        topic:
+          type: string
+          description: Name of the topic.
+        url:
+          type: string
+          description: Address of the picture. It changes with the picture.
+    Registration:
+      type: object
+      description: A phone, and the topics that it wants.
+      required: [fid, platform, delivery]
+      properties:
+        id:
+          type: string
+          description: The `id` from the first registration, where it is left out.
+        fid:
+          type: string
+          description: The device token from Apple, in hexadecimal digits.
+        platform:
+          type: string
+          enum: [apns, apns-sandbox]
+          description: It is `apns-sandbox` for an app that Xcode installed.
+        version:
+          type: string
+          description: Version of the app.
+        delivery:
+          type: string
+          enum: [device]
+          description: The only way there is.
+        topics:
+          type: array
+          items:
+            type: object
+            required: [topic]
+            properties:
+              topic:
+                type: string
+          description: Up to 100 topics, each as `{"topic":"backups"}`.
+    Registered:
+      type: object
+      description: The result of a registration.
+      required: [success, id, rejected]
+      properties:
+        success:
+          type: boolean
+          description: Always `true`.
+        id:
+          type: string
+          description: Name of the phone, for the next time. Whoever knows it can change the phone.
+        rejected:
+          type: array
+          items:
+            type: string
+          description: Always empty. In ntfy, these are topics that the phone may not read.
+    Success:
+      type: object
+      description: It worked.
+      required: [success]
+      properties:
+        success:
+          type: boolean
+          description: Always `true`.
+    Health:
+      type: object
+      description: Whether the server works.
+      required: [healthy]
+      properties:
+        healthy:
+          type: boolean
+          description: Always `true`.
+    Error:
+      type: object
+      description: Why a request did not work.
+      required: [code, http, error]
+      properties:
+        code:
+          type: integer
+          description: Number of the error, as in ntfy.
+        http:
+          type: integer
+          description: HTTP status, which is also the start of the number.
+        error:
+          type: string
+          description: What is wrong, for people.

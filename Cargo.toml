@@ -5,7 +5,7 @@ members = ["src/bin/*", "src/lib/*"]
 default-members = ["src/bin/sysntfy"]
 
 [workspace.package]
-version = "1.0.15"
+version = "1.0.17"
 edition = "2024"
 rust-version = "1.95"
 
@@ -23,9 +23,12 @@ emojis = "0.9"
 form_urlencoded = "1.2"
 httparse = "1.10"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+indexmap = { version = "2.15", features = ["serde"] }
 indicatif = { version = "0.18", default-features = false }
 jiff = { version = "1.1", features = ["serde"] }
+maud = "0.28"
 percent-encoding = "2.3"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "http2", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
