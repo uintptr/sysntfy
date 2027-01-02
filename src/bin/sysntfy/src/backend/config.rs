@@ -504,7 +504,7 @@ pub mod tests {
     /// The Mac app has the same test with the same file, so that they can share one.
     #[test]
     fn file_is_written_like_the_mac_app_writes_it() {
-        let shared = include_str!("../../macos/Tests/config.json");
+        let shared = include_str!("../../../../../macos/Tests/config.json");
 
         let config = Config::parse(shared).unwrap();
 

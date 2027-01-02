@@ -9,7 +9,7 @@ fn git(arguments: &[&str]) -> Option<String> {
 }
 
 fn main() {
-    // In a container without git, `cli/build.sh` says it. The source code can also be used without.
+    // In a container without git, the CI says it. The source code can also be used without.
     let commit = env::var("GIT_COMMIT")
         .ok()
         .or_else(|| git(&["describe", "--always", "--dirty", "--exclude", "*"]))
@@ -18,10 +18,14 @@ fn main() {
     println!("cargo::rerun-if-env-changed=GIT_COMMIT");
     // Cargo runs this again if one of these changes. Git adds a line to the first one for every
     // commit, and the others decide whether there are changes that are not committed.
-    let commits = git(&["rev-parse", "--git-path", "logs/HEAD"]).unwrap_or_default();
-    for path in [commits.as_str(), "Cargo.toml", "assets", "src"] {
+    let commits = git(&["rev-parse", "--git-path", "logs/HEAD"]);
+    let top = git(&["rev-parse", "--show-toplevel"]);
+    let sources = top
+        .iter()
+        .flat_map(|top| ["Cargo.toml", "assets", "src"].map(|name| format!("{top}/{name}")));
+    for path in commits.into_iter().chain(sources) {
         // Cargo would always run this again for a file that does not exist.
-        if Path::new(path).exists() {
+        if Path::new(&path).exists() {
             println!("cargo::rerun-if-changed={path}");
         }
     }

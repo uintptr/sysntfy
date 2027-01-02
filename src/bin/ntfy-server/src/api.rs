@@ -1,0 +1,450 @@
+//! What the server responds to each request. Most of it is the same as in ntfy:
+//! <https://docs.ntfy.sh/publish/> and <https://docs.ntfy.sh/subscribe/api/>.
+
+use std::sync::Arc;
+
+use build_info::VERSION;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::json;
+
+use crate::{
+    devices::{Devices, Registration},
+    error::{self, Refusal, RequestError},
+    event::{ID_LENGTH, Kind, is_name, now, to_line},
+    hub::{Filter, Hub, Interest, Subscription},
+    publish::{self, MESSAGE_LIMIT, parse_priority},
+    question::Answer,
+    request::Request,
+    store::{Scheduled, Since},
+    times,
+};
+
+/// Most topics in one connection.
+const TOPIC_LIMIT: usize = 150;
+/// Longest registration of a phone.
+const REGISTRATION_LIMIT: usize = 32 * 1024;
+/// Topics with this name could not be reached.
+const RESERVED_TOPIC: &str = "v1";
+
+/// A response.
+pub enum Reply {
+    /// JSON with an HTTP status.
+    Json(u16, String),
+    /// One line of JSON for each event.
+    Lines(String),
+    /// Text for a person.
+    Text(String),
+    /// Events as they happen.
+    Stream(Stream),
+}
+
+/// Events for a client that listens.
+pub struct Stream {
+    /// The events.
+    pub subscription: Subscription,
+    /// Names of the topics, with commas.
+    pub topics: String,
+    /// Whether the client asked for old events, even if there are none.
+    pub has_old: bool,
+}
+
+/// Everything that requests need.
+pub struct Api {
+    hub: Arc<Hub>,
+    /// The phones, if this server can send to them.
+    devices: Option<Arc<Devices>>,
+}
+
+impl From<Refusal> for Reply {
+    fn from(refusal: Refusal) -> Self {
+        // There is nothing in a refusal that cannot be JSON.
+        let body = serde_json::to_string(&refusal).unwrap_or_default();
+        Self::Json(refusal.status, body + "\n")
+    }
+}
+
+impl From<RequestError> for Reply {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::Refused(refusal) => {
+                tracing::debug!(%refusal, "refused a request");
+                refusal.into()
+            }
+            error => {
+                tracing::error!(%error, "a request failed");
+                error::INTERNAL.into()
+            }
+        }
+    }
+}
+
+fn json<T>(value: &T) -> Result<Reply, RequestError>
+where
+    T: Serialize,
+{
+    Ok(Reply::Json(200, to_line(value)?))
+}
+
+fn parse_body<T>(request: &Request, limit: usize) -> Result<T, Refusal>
+where
+    T: DeserializeOwned,
+{
+    if request.body.len() > limit {
+        return Err(error::JSON_TOO_LARGE);
+    }
+    serde_json::from_slice(&request.body).map_err(|_| error::JSON_INVALID)
+}
+
+/// Check the name of a topic from an address.
+fn topic(name: &str) -> Result<&str, Refusal> {
+    match name {
+        RESERVED_TOPIC => Err(error::TOPIC_DISALLOWED),
+        name if is_name(name) => Ok(name),
+        _ => Err(error::NOT_FOUND),
+    }
+}
+
+/// Check a sequence ID from an address.
+fn sequence(name: &str) -> Result<&str, Refusal> {
+    is_name(name).then_some(name).ok_or(error::NOT_FOUND)
+}
+
+fn topics(names: &str) -> Result<Vec<String>, Refusal> {
+    let mut topics: Vec<String> = Vec::new();
+    for name in names.split(',') {
+        let name = topic(name)?;
+        // Otherwise, the old events of a topic that is there twice would also come twice.
+        if !topics.iter().any(|known| known == name) {
+            topics.push(name.to_owned());
+        }
+    }
+    if topics.len() > TOPIC_LIMIT {
+        return Err(error::TOO_MANY_TOPICS);
+    }
+    Ok(topics)
+}
+
+fn since(request: &Request, is_poll: bool) -> Result<Option<Since>, Refusal> {
+    let Some(since) = request.parameter(&["x-since", "since", "si"]) else {
+        return Ok(is_poll.then_some(Since::All));
+    };
+    let is_id = since.len() == ID_LENGTH && since.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    match since.as_str() {
+        "all" => Ok(Some(Since::All)),
+        "latest" => Ok(Some(Since::Latest)),
+        "none" => Ok(None),
+        _ if is_id => Ok(Some(Since::Message(since))),
+        _ => since
+            .parse()
+            .ok()
+            .or_else(|| now().checked_sub(times::duration(&since)?))
+            .map(|time| Some(Since::Time(time)))
+            .ok_or(error::SINCE_INVALID),
+    }
+}
+
+fn filter(request: &Request) -> Result<Filter, Refusal> {
+    Ok(Filter {
+        id: request.parameter(&["x-id", "id"]),
+        message: request.parameter(&["x-message", "message", "m"]),
+        title: request.parameter(&["x-title", "title", "t"]),
+        priorities: request
+            .list(&["x-priority", "priority", "prio", "p"])
+            .iter()
+            .map(parse_priority)
+            .collect::<Result<_, _>>()?,
+        tags: request.list(&["x-tags", "tags", "tag", "ta"]),
+    })
+}
+
+impl Api {
+    /// Prepare to respond to requests.
+    ///
+    /// # Arguments
+    ///
+    /// * `hub` - Where everything happens
+    /// * `devices` - The phones, if this server can send to them
+    pub fn new<H>(hub: H, devices: Option<Arc<Devices>>) -> Self
+    where
+        H: Into<Arc<Hub>>,
+    {
+        Self {
+            hub: hub.into(),
+            devices,
+        }
+    }
+
+    fn devices(&self) -> Result<&Devices, Refusal> {
+        self.devices.as_deref().ok_or(error::NOT_FOUND)
+    }
+
+    fn publish(
+        &self,
+        request: &Request,
+        name: &str,
+        sequence: Option<&str>,
+    ) -> Result<Reply, RequestError> {
+        let draft = publish::draft(request, topic(name)?, sequence, self.hub.keep())?;
+        json(&*self.hub.publish(draft)?)
+    }
+
+    fn remove(&self, kind: Kind, name: &str, id: &str) -> Result<Reply, RequestError> {
+        json(&*self.hub.remove(kind, topic(name)?, sequence(id)?)?)
+    }
+
+    fn listen(&self, request: &Request, names: &str) -> Result<Reply, RequestError> {
+        let is_poll = request.switch(&["x-poll", "poll", "po"]) == Some(true);
+        let is_scheduled = request.switch(&["x-scheduled", "scheduled", "sched"]) == Some(true);
+        let interest = Interest {
+            topics: topics(names)?,
+            since: since(request, is_poll)?,
+            scheduled: if is_scheduled {
+                Scheduled::Include
+            } else {
+                Scheduled::Exclude
+            },
+            filter: filter(request)?,
+        };
+        if is_poll {
+            return Ok(Reply::Lines(self.hub.old(&interest)?));
+        }
+        Ok(Reply::Stream(Stream {
+            has_old: interest.since.is_some(),
+            subscription: self.hub.listen(interest)?,
+            topics: names.to_owned(),
+        }))
+    }
+
+    fn route(&self, mut request: Request) -> Result<Reply, RequestError> {
+        let path = request.path.clone();
+        let parts: Vec<&str> = path.strip_prefix('/').unwrap_or("").split('/').collect();
+        // Like `match` in Python, this compares the values and gives names to some of them.
+        match (request.method.as_str(), parts.as_slice()) {
+            ("GET" | "HEAD", [""]) => Ok(Reply::Text(format!("sysntfy {VERSION}\n"))),
+            ("GET" | "HEAD", ["v1", "health"]) => json(&json!({"healthy": true})),
+            ("POST", ["v1", "devices"]) => {
+                let devices = self.devices()?;
+                let registration: Registration =
+                    parse_body(&request, REGISTRATION_LIMIT).map_err(|_| error::DEVICE_INVALID)?;
+                let id = devices.register(&registration)?;
+                json(&json!({"success": true, "id": id, "rejected": []}))
+            }
+            ("DELETE", ["v1", "devices", id]) => {
+                self.devices()?.remove(id)?;
+                json(&json!({"success": true}))
+            }
+            ("POST" | "PUT", [""]) => {
+                let topic = publish::unpack_json(&mut request)?;
+                self.publish(&request, &topic, None)
+            }
+            ("GET", [names, "json"]) => self.listen(&request, names),
+            ("POST" | "PUT", [name]) | ("GET", [name, "publish" | "send" | "trigger"]) => {
+                self.publish(&request, name, None)
+            }
+            ("POST" | "PUT", [name, id]) => self.publish(&request, name, Some(sequence(id)?)),
+            ("DELETE", [name, id]) | ("GET", [name, id, "delete"]) => {
+                self.remove(Kind::MessageDelete, name, id)
+            }
+            ("GET" | "PUT", [name, id, "read" | "clear"]) => {
+                self.remove(Kind::MessageClear, name, id)
+            }
+            ("POST", [name, id, "answer"]) => {
+                let answer: Answer = parse_body(&request, MESSAGE_LIMIT)?;
+                json(&*self.hub.answer(topic(name)?, sequence(id)?, &answer)?)
+            }
+            _ => Err(error::NOT_FOUND.into()),
+        }
+    }
+
+    /// Do what a request wants.
+    ///
+    /// # Arguments
+    ///
+    /// * `request` - The request
+    ///
+    /// # Returns
+    ///
+    /// The response, also if it did not work
+    pub fn reply(&self, request: Request) -> Reply {
+        self.route(request).unwrap_or_else(Reply::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{hub::Outlets, store::Store};
+    use serde_json::Value;
+
+    fn api() -> Api {
+        let hub = Hub::new(Store::in_memory(), 1000, Outlets::default()).unwrap();
+        Api::new(hub, Some(Arc::new(Devices::in_memory())))
+    }
+
+    /// Send a request, and get the HTTP status and the lines of the response.
+    fn send(api: &Api, method: &str, target: &str, body: &str) -> (u16, Vec<Value>) {
+        let mut request = Request::new(method, target, Vec::new());
+        request.body = body.into();
+        let (status, body) = match api.reply(request) {
+            Reply::Json(status, body) => (status, body),
+            Reply::Lines(body) => (200, body),
+            Reply::Text(_) | Reply::Stream(_) => panic!("unexpected reply"),
+        };
+        let lines = body.lines().map(|line| serde_json::from_str(line).unwrap());
+        (status, lines.collect())
+    }
+
+    fn events(api: &Api, target: &str) -> Vec<String> {
+        let (status, lines) = send(api, "GET", target, "");
+        assert_eq!(status, 200);
+        lines
+            .iter()
+            .map(|event| {
+                let text = event.get("message").and_then(Value::as_str);
+                let kind = event["event"].as_str().unwrap();
+                format!("{kind} {}", text.unwrap_or_default())
+            })
+            .collect()
+    }
+
+    fn code(api: &Api, method: &str, target: &str, body: &str) -> u64 {
+        let (status, lines) = send(api, method, target, body);
+        let error = lines.first().unwrap();
+        assert_eq!(error["http"], status);
+        error["code"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn messages_can_be_published_in_many_ways() {
+        let api = api();
+        for (method, target, body) in [
+            ("POST", "/cron", "1"),
+            ("PUT", "/cron", "2"),
+            ("POST", "/", r#"{"topic": "cron", "message": "3"}"#),
+            ("GET", "/cron/trigger?m=4", ""),
+            ("POST", "/cron/s1", "5"),
+        ] {
+            assert_eq!(send(&api, method, target, body).0, 200, "{target}");
+        }
+
+        let (_, lines) = send(&api, "GET", "/cron/json?poll=1", "");
+
+        let texts: Vec<&Value> = lines.iter().map(|event| &event["message"]).collect();
+        assert_eq!(texts, ["1", "2", "3", "4", "5"]);
+        assert_eq!(lines.last().unwrap()["sequence_id"], "s1");
+        assert_eq!(lines.first().unwrap().get("sequence_id"), None);
+    }
+
+    #[test]
+    fn messages_can_be_deleted_and_read() {
+        let api = api();
+        for (method, target) in [
+            ("DELETE", "/cron/a"),
+            ("GET", "/cron/a/delete"),
+            ("PUT", "/cron/a/clear"),
+            ("GET", "/cron/a/read"),
+        ] {
+            let (status, lines) = send(&api, method, target, "");
+            assert_eq!(status, 200);
+            assert_eq!(lines.first().unwrap()["sequence_id"], "a");
+        }
+
+        assert_eq!(
+            events(&api, "/cron/json?poll=1"),
+            [
+                "message_delete ",
+                "message_delete ",
+                "message_clear ",
+                "message_clear "
+            ]
+        );
+    }
+
+    #[test]
+    fn old_events_can_be_chosen() {
+        let api = api();
+        let (_, lines) = send(&api, "POST", "/a", "1");
+        let id = lines.first().unwrap()["id"].as_str().unwrap().to_owned();
+        send(&api, "POST", "/b", "2");
+        send(&api, "POST", "/a?delay=1h&prio=5", "3");
+
+        for (target, expected) in [
+            ("/a,b,a/json?poll=1", vec!["message 1", "message 2"]),
+            (
+                "/a%2Cb/json?poll=1&since=10m",
+                vec!["message 1", "message 2"],
+            ),
+            ("/a/json?poll=1&since=none", vec![]),
+            (
+                "/a,b/json?poll=1&since=latest",
+                vec!["message 1", "message 2"],
+            ),
+            ("/a/json?poll=1&since=9999999999", vec![]),
+            ("/a/json?poll=1&sched=1", vec!["message 1", "message 3"]),
+            ("/a/json?poll=1&sched=1&prio=max", vec!["message 3"]),
+            (&format!("/a/json?poll=1&id={id}"), vec!["message 1"]),
+            (&format!("/a/json?poll=1&since={id}"), vec![]),
+        ] {
+            assert_eq!(events(&api, target), expected, "{target}");
+        }
+    }
+
+    #[test]
+    fn questions_can_be_answered() {
+        let api = api();
+        let question = r#"{"topic": "cron", "message": "Install?",
+            "actions": [{"action": "question", "choices": ["Yes", "No"]}]}"#;
+        let (_, lines) = send(&api, "POST", "/", question);
+        let id = lines.first().unwrap()["id"].as_str().unwrap();
+        let address = format!("/cron/{id}/answer");
+
+        assert_eq!(code(&api, "POST", &address, r#"{"choices": ["?"]}"#), 40091);
+        assert_eq!(code(&api, "POST", &address, "Yes"), 40024);
+        let (status, lines) = send(&api, "POST", &address, r#"{"choices": ["Yes"]}"#);
+        assert_eq!(status, 200);
+        assert_eq!(lines.first().unwrap()["message"], "Yes");
+        assert_eq!(
+            code(&api, "POST", &address, r#"{"choices": ["No"]}"#),
+            40990
+        );
+    }
+
+    #[test]
+    fn phones_can_register() {
+        let api = api();
+        let phone = r#"{"fid": "ab", "platform": "apns", "version": "1", "delivery": "device",
+            "topics": [{"topic": "cron"}]}"#;
+
+        let (status, lines) = send(&api, "POST", "/v1/devices", phone);
+
+        let id = lines.first().unwrap()["id"].as_str().unwrap();
+        assert_eq!(status, 200);
+        let address = format!("/v1/devices/{id}");
+        assert_eq!(send(&api, "DELETE", &address, "").0, 200);
+        assert_eq!(code(&api, "POST", "/v1/devices", "{}"), 40401);
+        assert_eq!(code(&api, "POST", "/v1/devices", "x"), 40072);
+        let without_phones = Api::new(Arc::clone(&api.hub), None);
+        assert_eq!(code(&without_phones, "POST", "/v1/devices", phone), 40401);
+    }
+
+    #[test]
+    fn wrong_addresses_are_refused() {
+        let api = api();
+        let many: Vec<String> = (0..151).map(|number| number.to_string()).collect();
+        for (method, target, expected) in [
+            ("GET", "/cron", 40401),
+            ("GET", "/cron/ws", 40401),
+            ("PATCH", "/cron", 40401),
+            ("POST", "/a.b", 40401),
+            ("POST", "/a/b.c", 40401),
+            ("DELETE", "/a/b.c", 40401),
+            ("POST", "/v1", 40010),
+            ("GET", "/a,/json", 40401),
+            ("GET", "/a/json?since=yesterday", 40008),
+            ("GET", "/a/json?prio=9", 40007),
+            ("GET", &format!("/{}/json", many.join(",")), 40061),
+        ] {
+            assert_eq!(code(&api, method, target, ""), expected, "{target}");
+        }
+    }
+}

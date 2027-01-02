@@ -18,7 +18,7 @@ use super::Face;
 
 /// Unmodified `web/src/img/ntfy.svg` from <https://github.com/binwiederhier/ntfy>, used under the
 /// Apache License 2.0 in `assets/ntfy-LICENSE`.
-const LOGO: &[u8] = include_bytes!("../../assets/ntfy.svg");
+const LOGO: &[u8] = include_bytes!("../../../../../assets/ntfy.svg");
 
 /// Tallest picture that fits in the menu bar, in points like every length below.
 const ICON_HEIGHT: f64 = 22.0;

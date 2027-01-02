@@ -245,7 +245,7 @@ public struct Configuration: Equatable, Sendable, Codable {
 }
 
 // Files. The Linux app uses the same format, so that both can share a file: a change to it needs
-// the same change in `src/backend/config.rs`.
+// the same change in `src/bin/sysntfy/src/backend/config.rs`.
 extension Configuration {
     private static func file(in directory: URL) -> URL {
         directory.appending(path: "config.json")

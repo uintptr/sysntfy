@@ -1,0 +1,26 @@
+# Settings for docker-compose.yml. Copy this to server.yml, next to it, and change base-url.
+# These are all settings there are. They have the same names as in ntfy.
+
+# Exactly as it is entered in the apps. Only phones need it.
+base-url: "https://ntfy.example.com"
+listen-http: ":2586"
+
+# The messages, and how long to keep them.
+cache-file: "/data/cache.db"
+cache-duration: "12h"
+
+# The phones with our own app.
+auth-file: "/data/user.db"
+
+# "error", "warn", "info", or "debug", which also shows refused requests.
+log-level: "info"
+
+# For our own iPhone app, see README.md.
+# apns-key-file: "/data/AuthKey_ABC1234567.p8"
+# apns-key-id: "ABC1234567"
+# apns-team-id: "DEF1234567"
+# apns-bundle-id: "com.example.app"
+
+# For the official iPhone app, which only gets notifications through ntfy.sh. That server gets a hash
+# of the topic and the ID of each message, but not what it says.
+# upstream-base-url: "https://ntfy.sh"

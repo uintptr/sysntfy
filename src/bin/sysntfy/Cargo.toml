@@ -1,0 +1,45 @@
+[package]
+name = "sysntfy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Dock and menu bar client for ntfy notifications"
+
+[features]
+# Test of a native window for Window Maker, instead of the one drawn with egui. Linux only.
+wings = []
+
+[dependencies]
+anyhow.workspace = true
+build-info.workspace = true
+directories.workspace = true
+eframe.workspace = true
+emojis.workspace = true
+image.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unicode-segmentation.workspace = true
+ureq.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { workspace = true, features = ["x11"] }
+raw-window-handle.workspace = true
+x11rb.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+tray-icon.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true

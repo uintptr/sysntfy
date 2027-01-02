@@ -23,6 +23,7 @@ mod wings;
 use std::{fs::DirBuilder, io, os::unix::fs::DirBuilderExt, path::Path};
 
 use anyhow::{Context, Result};
+use build_info::VERSION;
 use directories::ProjectDirs;
 
 use crate::backend::Paths;
@@ -36,7 +37,7 @@ fn create_private_directory(path: &Path) -> io::Result<()> {
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt().with_writer(io::stderr).init();
-    tracing::info!("sysntfy {}", backend::VERSION);
+    tracing::info!("sysntfy {VERSION}");
     let directories = ProjectDirs::from("", "", "sysntfy").context("no home directory")?;
     let data = directories.data_dir();
     create_private_directory(data).with_context(|| format!("creating {}", data.display()))?;

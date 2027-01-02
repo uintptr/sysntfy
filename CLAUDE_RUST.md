@@ -18,14 +18,20 @@ If the code is not fully optimized before handing off to the user, you will be f
 ## Preferred Tools
 
 - Use `cargo` for project management, building, and dependency management.
+- Each program is a package of its own in `src/bin/`. All dependencies, with their versions and features,
+  are in `[workspace.dependencies]` in the `Cargo.toml` at the top. The packages only say which ones they
+  use, with `anyhow.workspace = true`. Code that several programs need is in `src/lib/`.
 - Use `indicatif` to track long-running operations with progress bars. The message should be contextually sensitive.
 - Use `serde` with `serde_json` for JSON serialization/deserialization.
 - Use `ratatui` adnd `crossterm` for terminal applications/TUIs.
-- Use `rouille` for creating any web servers or HTTP APIs.
+- Use `rouille` for creating any web servers or HTTP APIs. The exception is `ntfy-server`, which has its own
+  small HTTP layer (`http.rs`): `rouille` refuses headers that are not ASCII, and scripts send emojis in
+  the title of a message.
     - **NEVER** use `async`/`await`, `tokio`, `async-std`, or any other async runtime. The
       code base is synchronous: blocking I/O, `std::thread`, and channels.
     - Pick blocking crates for I/O: `rusqlite` for SQLite, `ureq` for HTTP clients,
-      `lettre` (sync transport) for SMTP, `imap` for IMAP. Do not wrap an async crate in
+      `lettre` (sync transport) for SMTP, `imap` for IMAP. Only `ntfy-server` uses `reqwest`, with its
+      `blocking` client, because Apple needs HTTP/2. Do not wrap an async crate in
       a `block_on` to make it fit.
     - Keep request handlers small and returning `Result<Response, AppError>` so error
       handling is centralized in one conversion.

@@ -1,11 +1,12 @@
 //! The settings page: servers, with their topics and tokens.
 
+use build_info::VERSION;
 use eframe::egui::{
     Align, Button, Color32, DragValue, Id, Layout, Margin, ScrollArea, TextEdit, Ui, vec2,
 };
 use jiff::{SignedDuration, civil::Time};
 
-use crate::backend::{Config, ConfigError, QuietHours, Server, ServerId, Topic, VERSION};
+use crate::backend::{Config, ConfigError, QuietHours, Server, ServerId, Topic};
 
 use super::{
     theme::{regular, semibold},

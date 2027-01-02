@@ -25,7 +25,7 @@ jobs:
       - run: macos/build.sh --arch arm64 --arch x86_64
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: >
-          cargo build --locked --release --package ntfy-cli
+          cargo build --locked --release --package ntfy
           --target aarch64-apple-darwin --target x86_64-apple-darwin
       - name: Pack the programs
         run: |
@@ -68,7 +68,7 @@ jobs:
             --env CARGO_TARGET_DIR=target/alpine --env GIT_COMMIT="$(git describe --always --exclude '*')" \
             rust:1-alpine sh -euc '
               apk add --quiet linux-headers musl-dev
-              cargo build --locked --release --package ntfy-cli'
+              cargo build --locked --release --package ntfy'
       - name: Pack the programs
         run: >
           tar -czf "sysntfy-linux-${{ matrix.arch }}.tar.gz"

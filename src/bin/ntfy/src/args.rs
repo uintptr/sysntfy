@@ -2,6 +2,7 @@
 
 use std::{ffi::OsString, iter, path::Path, time::Duration};
 
+use build_info::VERSION;
 use clap::{
     Args, CommandFactory, Parser, Subcommand, ValueEnum,
     builder::{StringValueParser, TypedValueParser},
@@ -9,9 +10,6 @@ use clap::{
 };
 use secrecy::SecretString;
 use serde::Serialize;
-
-/// The version in `Cargo.toml` and the commit, such as "1.0.5 (da859f2)".
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_COMMIT"), ")");
 
 /// With a link of this name to the program, it has the options of the script.
 const SCRIPT_NAME: &str = "ntfy_send";

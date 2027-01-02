@@ -1,0 +1,31 @@
+# Runs the static program from ./app in a stock Alpine container, so no image is built. The settings
+# are in server.yml, next to this file.
+services:
+    ntfy:
+        image: alpine
+        container_name: ntfy
+        dns:
+            - 1.1.1.1
+        ports:
+            # Loopback only: nginx on this host is the way in.
+            - "127.0.0.1:2586:2586"
+        volumes:
+            - ./app/ntfy:/app/ntfy:ro
+            # Must exist before the first start, or Docker makes a directory with this name.
+            - ./server.yml:/etc/ntfy/server.yml:ro
+            # The one place the server writes to. The directory must belong to the user below
+            # (chown 65534 data).
+            - ./data:/data
+        command: /app/ntfy serve
+        working_dir: /app
+        restart: unless-stopped
+        # The server needs no privileges and only writes to the data directory above.
+        user: nobody
+        read_only: true
+        tmpfs:
+            # SQLite puts large temporary results here.
+            - /tmp
+        cap_drop:
+            - ALL
+        security_opt:
+            - no-new-privileges:true

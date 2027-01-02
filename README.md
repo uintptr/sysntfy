@@ -89,7 +89,7 @@ The app in `ios/` shows notifications, and takes them off the screen when their 
 on another device. Apple delivers them, but does not get their text: the phone fetches that from your
 server. This needs:
 
-- a server with [our additions to ntfy](https://github.com/uintptr/ntfy/blob/sysntfy/SYSNTFY.md),
+- [our own server](src/bin/ntfy-server/README.md),
 - a paid Apple developer account, which Xcode is signed in to,
 - a bundle ID of your own, in `APP_BUNDLE_ID` in `ios/Config/Base.xcconfig`, and your team ID in a new
   file `ios/Local.xcconfig`, as `DEVELOPMENT_TEAM = ...`,
@@ -118,8 +118,7 @@ with an IP address such as `192.168.1.5`, or a name that ends in `.local`.
 To follow topics on more than one server, such as your own and ntfy.sh, click "Add Server" in the
 settings. Each server has its own topics and access token, which no other server gets. If two servers
 have a topic with the same name, each notification also shows its server. On the iPhone, messages from
-servers without [our additions to ntfy](https://github.com/uintptr/ntfy/blob/sysntfy/SYSNTFY.md) only
-show up when you open the app.
+ntfy.sh and other servers that are not [our own](src/bin/ntfy-server/README.md) only show up when you open the app.
 
 Turn a topic off in the settings to ignore its new messages for a while. The version that is running
 is at the bottom of the settings.
@@ -139,8 +138,7 @@ taken off the screen, or the app is opened.
 On the iPhone, quiet hours do not hide messages, because an app cannot hide notifications: they arrive
 without a sound, and do not light up the screen.
 
-A message can ask a question, if the server has
-[our additions to ntfy](https://github.com/uintptr/ntfy/blob/sysntfy/SYSNTFY.md#questions). Pick an
+A message can ask a question, if it is on [our own server](src/bin/ntfy-server/README.md#questions). Pick an
 answer or type one, on the Mac, in the iPhone app, or in the notification on the iPhone. The first
 answer counts, and then all your devices show it. The Linux app cannot answer questions yet.
 
@@ -171,8 +169,8 @@ id=$(ntfy send builds "Deploying...")
 ntfy delete builds "$id"
 ```
 
-`ntfy ask` waits for an answer, and prints it. People answer on the iPhone or in the macOS app, and the
-server needs [our additions to ntfy](https://github.com/uintptr/ntfy/blob/sysntfy/SYSNTFY.md#questions):
+`ntfy ask` waits for an answer, and prints it. People answer on the iPhone or in the macOS app. This
+needs [our own server](src/bin/ntfy-server/README.md#questions):
 
 ```sh
 ntfy ask builds "Deploy to production?" --timeout 120 && ./deploy.sh
@@ -202,12 +200,21 @@ topic = "builds"
 
 If the server needs an access token, put it in the environment variable `NTFY_TOKEN`.
 
-To build the program yourself, `cargo install --path cli` needs only Rust. `cli/build.sh` builds it in
-`target/cli` for Macs with Apple silicon, and for Linux on x86_64 and arm64, which needs podman. The ones
-for Linux run on any distribution.
+To build the program yourself, `cargo install --path src/bin/ntfy` needs only Rust. For another computer with
+Linux, [cross](https://github.com/cross-rs/cross) makes a program that runs on any distribution:
+
+```sh
+cross build --release --package ntfy --target aarch64-unknown-linux-musl     # Or x86_64
+```
 
 The program replaces a script, `ntfy_send`. With a link of that name to it, it has the same options as the
 script.
+
+## Server
+
+The apps work with any [ntfy](https://ntfy.sh) server. The one in `src/bin/ntfy-server/` also sends notifications to our
+iPhone app, and has questions. It is one program without logins, for a network at home. See
+[its documentation](src/bin/ntfy-server/README.md).
 
 ## Version
 
