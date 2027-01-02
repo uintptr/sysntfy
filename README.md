@@ -79,26 +79,6 @@ cargo run --release
 
 To update, run `git pull` and then the same command again.
 
-### Signing on macOS
-
-If your Mac has a "Developer ID Application" certificate, `macos/install.sh` signs the app with it, and
-Apple notarizes it. Such an app also starts on Macs that download it. This needs a login for Apple,
-which you save in the keychain once:
-
-```sh
-xcrun notarytool store-credentials sysntfy
-```
-
-It asks for your Apple ID, an [app-specific password](https://support.apple.com/102654), and your team
-ID. Over SSH, the keychain is locked: run `security unlock-keychain` before this command. The installer
-asks for the password of the keychain by itself.
-
-Notarizing takes a few minutes. To skip both steps, for example while you work on the app:
-
-```sh
-SYSNTFY_SIGN_IDENTITY=- macos/install.sh
-```
-
 ### iPhone
 
 The app in `ios/` shows notifications, and takes them off the screen when their messages are deleted
@@ -302,7 +282,8 @@ git push origin v1.0.6
 ```
 
 GitHub does not have the certificate for macOS. So when the draft is there, run this on a Mac with the
-certificate and the login of [Signing on macOS](#signing-on-macos), and with the GitHub program `gh`:
+"Developer ID Application" certificate, a login for Apple that `xcrun notarytool store-credentials sysntfy`
+saved, and the GitHub program `gh`:
 
 ```sh
 macos/sign_github.py
