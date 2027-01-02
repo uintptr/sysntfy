@@ -74,16 +74,30 @@ struct SettingsView: View {
     private func server(_ server: ServerForm) -> some View {
         // Lets text fields change the form.
         @Bindable var server = server
-        return Section(form.titles(of: server).server) {
-            TextField("Address", text: $server.address, prompt: Text(verbatim: "https://ntfy.sh"))
+        return Section {
+            DisclosureGroup(isExpanded: $server.isOpen) {
+                TextField(
+                    "Address", text: $server.address, prompt: Text(verbatim: "https://ntfy.sh")
+                )
                 .keyboardType(.URL)
                 .plainText()
                 .focused($focus, equals: .address(server.id))
                 .onSubmit(server.saveServer)
-            SecureField("Access token (optional)", text: $server.token)
-                .focused($focus, equals: .token(server.id))
-                // Not saved yet, because the address may have to change first.
-                .onSubmit { focus = .address(server.id) }
+                SecureField("Access token (optional)", text: $server.token)
+                    .focused($focus, equals: .token(server.id))
+                    // Not saved yet, because the address may have to change first.
+                    .onSubmit { focus = .address(server.id) }
+                if form.canRemove(server) {
+                    RemoveServerButton(form: form, server: server)
+                }
+            } label: {
+                if server.isNew {
+                    Text("New Server")
+                } else {
+                    LabeledContent("Server", value: server.name)
+                }
+            }
+            // Outside of the group, so that a problem is never hidden.
             message(server.serverError)
             if case .offline(let reason) = session.statuses[server.id] {
                 message(
@@ -91,9 +105,6 @@ struct SettingsView: View {
                     Cannot connect. \(reason) If the server is in your home network, also check \
                     “Local Network” in the settings of iOS.
                     """)
-            }
-            if form.canRemove(server) {
-                RemoveServerButton(form: form, server: server)
             }
         }
     }

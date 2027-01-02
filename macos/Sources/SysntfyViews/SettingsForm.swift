@@ -101,6 +101,9 @@ public final class ServerForm: Identifiable {
     public var token: String
     /// Topic to add.
     public var newTopic = ""
+    /// Whether the address and the token are on the screen, if there is not enough space for them
+    /// all the time. At first, they are if the server still has to be set up.
+    public var isOpen: Bool
     /// Why the address was refused, if it was.
     public private(set) var serverError: String?
     /// Why the last change to the topics was refused, if it was.
@@ -113,6 +116,7 @@ public final class ServerForm: Identifiable {
         // The address of a new one is only a suggestion.
         address = session.configuration.server(server.id)?.address ?? ""
         token = server.tokenText
+        isOpen = server.topics.isEmpty
     }
 
     /// The server as it is in use, or the new one.
@@ -126,7 +130,7 @@ public final class ServerForm: Identifiable {
     }
 
     /// What to call the server.
-    fileprivate var name: String {
+    public var name: String {
         server.name
     }
 
