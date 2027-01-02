@@ -5,7 +5,7 @@ use maud::{DOCTYPE, Html, html};
 
 // The compiler puts the content of these files into the program.
 /// What the pages need, so that they also work without the internet: name, media type and content.
-const FILES: [(&str, &str, &[u8]); 7] = [
+const FILES: [(&str, &str, &[u8]); 9] = [
     (
         "pico.css",
         "text/css; charset=utf-8",
@@ -22,9 +22,19 @@ const FILES: [(&str, &str, &[u8]); 7] = [
         include_bytes!("../web/script.js"),
     ),
     (
+        "chart.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/chart.js"),
+    ),
+    (
         "feed.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../web/feed.js"),
+    ),
+    (
+        "send.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../web/send.js"),
     ),
     (
         "space-grotesk.woff2",

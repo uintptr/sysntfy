@@ -18,6 +18,7 @@ use crate::{
     publish::{Draft, Reach},
     question::{self, Answer},
     store::{Scheduled, Since, Statistics, Store},
+    times::Period,
 };
 
 /// How many events can wait for a slow client. After that it is disconnected, and gets the rest when
@@ -347,6 +348,10 @@ impl Hub {
 
     /// Count what is stored, and who is listening.
     ///
+    /// # Arguments
+    ///
+    /// * `period` - The time in which to count the messages of each piece
+    ///
     /// # Returns
     ///
     /// Numbers about the messages, and the number of connections that wait for new ones. Feeds do not
@@ -355,11 +360,20 @@ impl Hub {
     /// # Errors
     ///
     /// Returns an error if the database cannot be read.
-    pub fn statistics(&self) -> Result<(Statistics, usize), RequestError> {
+    pub fn statistics(&self, period: Period) -> Result<(Statistics, usize), RequestError> {
         let state = self.lock();
         let listeners = state.listeners.values();
         let listeners = listeners.filter(|listener| listener.interest.topics != Topics::All);
-        Ok((state.store.statistics(now())?, listeners.count()))
+        Ok((state.store.statistics(period, now())?, listeners.count()))
+    }
+
+    /// Get the names of all topics with messages, in alphabetical order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be read.
+    pub fn topics(&self) -> Result<Vec<String>, RequestError> {
+        Ok(self.lock().store.topics()?)
     }
 
     /// Get old events.
@@ -566,7 +580,7 @@ mod tests {
         hub.publish(message("builds", "2")).unwrap();
         hub.publish(message("other", "3")).unwrap();
 
-        let (statistics, listeners) = hub.statistics().unwrap();
+        let (statistics, listeners) = hub.statistics(Period::new(60)).unwrap();
         assert_eq!((statistics.sent, listeners), (4, 2));
         assert_eq!(summary(&all.old), ["message old"]);
         assert_eq!(new(&all), ["message 1", "message 2"]);
@@ -606,7 +620,7 @@ mod tests {
 
         assert_eq!(summary(&feed.old), ["message 1"]);
         assert_eq!(new(&feed), ["message 2", "message_delete "]);
-        assert_eq!(hub.statistics().unwrap().1, 0);
+        assert_eq!(hub.statistics(Period::new(60)).unwrap().1, 0);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Row, named_params, types::Type};
 use crate::{
     event::{Attachment, Event, Kind},
     publish::Reach,
+    times::Period,
 };
 
 const SCHEMA: &str = "
@@ -107,10 +108,10 @@ const COUNT: &str = "
     FROM messages WHERE event = 'message'
 ";
 
-/// How many messages there were in each hour, which is counted back from now.
-const COUNT_HOURS: &str = "
-    SELECT (:now - time) / 3600, count(*) FROM messages
-    WHERE event = 'message' AND published = 1 AND time > :now - 24 * 3600 GROUP BY 1
+/// How many messages there were in each piece of a period. The piece that ends now has the number 0.
+const COUNT_PIECES: &str = "
+    SELECT (:now - time) / :piece, count(*) FROM messages
+    WHERE event = 'message' AND published = 1 AND time > :now - :length GROUP BY 1
 ";
 
 /// Where to start with old messages.
@@ -135,6 +136,17 @@ pub enum Scheduled {
     Exclude,
 }
 
+/// How many messages were sent in some time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Count {
+    /// When this time began, in seconds since the Unix epoch.
+    pub start: i64,
+    /// When it ended.
+    pub end: i64,
+    /// Number of messages.
+    pub messages: i64,
+}
+
 /// Numbers about the messages that are stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statistics {
@@ -146,8 +158,8 @@ pub struct Statistics {
     pub topics: i64,
     /// Size of the database, in bytes.
     pub size: i64,
-    /// Messages that were sent in each of the last 24 hours. The last number is for the last hour.
-    pub hours: [i64; 24],
+    /// Messages that were sent in each piece of the period, from the newest to the oldest.
+    pub counts: Vec<Count>,
 }
 
 /// The messages.
@@ -396,6 +408,21 @@ impl Store {
         Ok(messages)
     }
 
+    /// Get the names of all topics with messages, in alphabetical order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be read.
+    pub fn topics(&self) -> rusqlite::Result<Vec<String>> {
+        self.database
+            .prepare_cached(
+                "SELECT DISTINCT topic FROM messages WHERE event = 'message' AND published = 1
+                ORDER BY topic",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    }
+
     /// Get an event by its identifier.
     ///
     /// # Errors
@@ -412,30 +439,40 @@ impl Store {
     ///
     /// # Arguments
     ///
+    /// * `period` - The time in which to count the messages of each piece
     /// * `now` - The current time, in seconds since the Unix epoch
     ///
     /// # Errors
     ///
     /// Returns an error if the database cannot be read.
-    pub fn statistics(&self, now: i64) -> rusqlite::Result<Statistics> {
+    pub fn statistics(&self, period: Period, now: i64) -> rusqlite::Result<Statistics> {
         let mut statistics = self.database.prepare_cached(COUNT)?.query_one([], |row| {
             Ok(Statistics {
                 sent: row.get(0)?,
                 scheduled: row.get(1)?,
                 topics: row.get(2)?,
                 size: row.get(3)?,
-                hours: [0; 24],
+                counts: period
+                    .pieces(now)
+                    .map(|(start, end)| Count {
+                        start,
+                        end,
+                        messages: 0,
+                    })
+                    .collect(),
             })
         })?;
-        let mut query = self.database.prepare_cached(COUNT_HOURS)?;
-        let mut rows = query.query(named_params! {":now": now})?;
+        let mut query = self.database.prepare_cached(COUNT_PIECES)?;
+        let mut rows = query.query(named_params! {
+            ":now": now, ":piece": period.piece(), ":length": period.length(),
+        })?;
         while let Some(row) = rows.next()? {
             // There is none for a message from the future, if the clock was wrong.
-            let hour = usize::try_from(row.get::<_, i64>(0)?)
+            let count = usize::try_from(row.get::<_, i64>(0)?)
                 .ok()
-                .and_then(|age| statistics.hours.iter_mut().rev().nth(age));
-            if let Some(hour) = hour {
-                *hour = row.get(1)?;
+                .and_then(|index| statistics.counts.get_mut(index));
+            if let Some(count) = count {
+                count.messages = row.get(1)?;
             }
         }
         Ok(statistics)
@@ -736,6 +773,7 @@ mod tests {
             messages.into_iter().map(|message| message.id).collect()
         };
         assert_eq!(ids(&store), ["c", "d", "a2", "b2"]);
+        assert_eq!(store.topics().unwrap(), ["cron", "other"]);
 
         for index in 0..RECENT_LIMIT {
             store.add(&message(&format!("n{index}"), 18), 20).unwrap();
@@ -745,7 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn messages_are_counted_by_hour() {
+    fn messages_are_counted_by_time() {
         let mut store = Store::in_memory();
         let now = 1_000_000;
         // "late" is still waiting, and "old" is from more than a day ago.
@@ -766,23 +804,38 @@ mod tests {
         };
         store.add(&deletion, now).unwrap();
 
-        let statistics = store.statistics(now).unwrap();
+        let statistics = store.statistics(Period::new(86_400), now).unwrap();
 
+        let counts = |statistics: &Statistics| -> Vec<i64> {
+            let counts = statistics.counts.iter();
+            counts.map(|count| count.messages).collect()
+        };
         let mut hours = [0; 24];
-        hours[23] = 2;
-        hours[22] = 1;
-        hours[0] = 1;
+        hours[0] = 2;
+        hours[1] = 1;
+        hours[23] = 1;
+        assert_eq!(counts(&statistics), hours);
+        let newest = Count {
+            start: now - 3600,
+            end: now,
+            messages: 2,
+        };
+        assert_eq!(statistics.counts.first().unwrap(), &newest);
         assert!(statistics.size > 0);
         let expected = Statistics {
             sent: 5,
             scheduled: 1,
             topics: 1,
             size: statistics.size,
-            hours,
+            counts: statistics.counts.clone(),
         };
         assert_eq!(statistics, expected);
+        // "c" is just outside of an hour, and "b" in its oldest 5 minutes.
+        let hour = store.statistics(Period::new(3600), now).unwrap();
+        assert_eq!(counts(&hour), [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
         // With a clock that went back, nothing breaks.
-        assert_eq!(store.statistics(now - 7200).unwrap().sent, 5);
+        let period = Period::new(86_400);
+        assert_eq!(store.statistics(period, now - 7200).unwrap().sent, 5);
     }
 
     #[test]

@@ -1,9 +1,109 @@
 //! Times and durations in requests and settings.
 
+use std::fmt;
+
 use jiff::{
     RoundMode, SignedDuration, Span, SpanRelativeTo, SpanRound, Timestamp, Unit,
     fmt::friendly::{Designator, Spacing, SpanPrinter},
 };
+
+const MINUTE: i64 = 60;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+/// How many pieces a [`Period`] has at most.
+const MOST_PIECES: i64 = 30;
+
+/// How long these pieces can be, if that is enough for the whole period.
+const PIECES: [i64; 10] = [
+    MINUTE,
+    5 * MINUTE,
+    15 * MINUTE,
+    30 * MINUTE,
+    HOUR,
+    2 * HOUR,
+    3 * HOUR,
+    6 * HOUR,
+    12 * HOUR,
+    DAY,
+];
+
+/// The time from some point until now, in pieces of the same length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Period {
+    length: i64,
+    piece: i64,
+}
+
+impl Period {
+    /// Make a period with a fitting length of its pieces.
+    ///
+    /// # Arguments
+    ///
+    /// * `length` - Its length in seconds, of which only whole minutes count, and at least one
+    pub fn new(length: i64) -> Self {
+        let length = (length / MINUTE).max(1).saturating_mul(MINUTE);
+        let piece = PIECES
+            .into_iter()
+            .find(|piece| piece.saturating_mul(MOST_PIECES) >= length)
+            .unwrap_or_else(|| {
+                // Whole days, rounded up.
+                let days = length.saturating_sub(1) / (MOST_PIECES * DAY);
+                days.saturating_add(1).saturating_mul(DAY)
+            });
+        Self { length, piece }
+    }
+
+    /// Its length, in seconds.
+    pub fn length(&self) -> i64 {
+        self.length
+    }
+
+    /// The length of each piece in seconds. Only the oldest piece can be shorter.
+    pub fn piece(&self) -> i64 {
+        self.piece
+    }
+
+    /// Get where the pieces begin and end.
+    ///
+    /// # Arguments
+    ///
+    /// * `now` - The current time, in seconds since the Unix epoch
+    ///
+    /// # Returns
+    ///
+    /// Both times of each piece. The first piece is the newest one
+    pub fn pieces(self, now: i64) -> impl Iterator<Item = (i64, i64)> {
+        let start = now.saturating_sub(self.length);
+        // `move` copies what the closures use into them, since they outlive this function.
+        (0..MOST_PIECES)
+            .map(move |index| now.saturating_sub(index.saturating_mul(self.piece)))
+            .take_while(move |end| *end > start)
+            .map(move |end| (end.saturating_sub(self.piece).max(start), end))
+    }
+
+    /// Its length as a number and a unit, which is "minute", "hour" or "day".
+    pub fn words(&self) -> (i64, &'static str) {
+        match self.length {
+            // "24 hours" and "36 hours" are easier to understand than days.
+            length if length > 2 * DAY && length % DAY == 0 => (length / DAY, "day"),
+            length if length % HOUR == 0 => (length / HOUR, "hour"),
+            length => (length / MINUTE, "minute"),
+        }
+    }
+}
+
+// This is what `to_string` and `{}` use.
+impl fmt::Display for Period {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (number, unit) = self.words();
+        write!(
+            formatter,
+            "{number} {unit}{}",
+            if number == 1 { "" } else { "s" }
+        )
+    }
+}
 
 /// Read a duration, such as "30m", "1h30m" or "2 days".
 ///
@@ -112,6 +212,41 @@ mod tests {
         ] {
             assert_eq!(describe(seconds), text);
         }
+    }
+
+    #[test]
+    fn periods_have_a_name_and_not_too_many_pieces() {
+        for (length, name, piece, count) in [
+            (0, "1 minute", MINUTE, 1),
+            (1859, "30 minutes", MINUTE, 30),
+            (HOUR, "1 hour", 5 * MINUTE, 12),
+            (90 * MINUTE, "90 minutes", 5 * MINUTE, 18),
+            (6 * HOUR, "6 hours", 15 * MINUTE, 24),
+            (DAY, "24 hours", HOUR, 24),
+            (31 * HOUR, "31 hours", 2 * HOUR, 16),
+            (3 * DAY, "3 days", 3 * HOUR, 24),
+            (7 * DAY, "7 days", 6 * HOUR, 28),
+            (30 * DAY, "30 days", DAY, 30),
+            (31 * DAY, "31 days", 2 * DAY, 16),
+            (365 * DAY, "365 days", 13 * DAY, 29),
+        ] {
+            let period = Period::new(length);
+
+            assert_eq!(period.to_string(), name);
+            assert_eq!(period.piece(), piece, "{name}");
+            assert_eq!(period.pieces(0).count(), count, "{name}");
+            // The form on the start page sends the same words.
+            assert_eq!(duration(name), Some(period.length()));
+        }
+        assert!(Period::new(i64::MAX).pieces(0).count() <= 30);
+    }
+
+    #[test]
+    fn the_oldest_piece_of_a_period_can_be_shorter() {
+        let pieces: Vec<_> = Period::new(31 * HOUR).pieces(100 * HOUR).collect();
+
+        assert_eq!(pieces.first().unwrap(), &(98 * HOUR, 100 * HOUR));
+        assert_eq!(pieces.last().unwrap(), &(69 * HOUR, 70 * HOUR));
     }
 
     #[test]

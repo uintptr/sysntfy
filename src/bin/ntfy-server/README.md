@@ -17,11 +17,12 @@ your own network.
 - [Listening and polling](https://docs.ntfy.sh/subscribe/api/) as a stream of JSON (`/topic/json`), with
   `since`, `scheduled`, and filters.
 
-In a browser, the address of the server shows a start page with its version and some numbers, such as how
-many messages there were in each hour. With `live-feed: true` in `server.yml`, it also shows all messages as
-they arrive. This is off by default: without logins, everyone who can open the page can then read the
-messages and names of all topics. Whoever knows these can also send and delete messages, and answer
-questions, such as one of `ntfy ask` that a script waits for.
+In a browser, the address of the server shows a start page with its version, some numbers, and a chart of
+how many messages there were in the last hour, in the last days, or in any other time until now. It can
+also send messages. With `live-feed: true` in `server.yml`, it also shows all messages as they arrive. This
+is off by default: without logins, everyone who can open the page can then read the messages and names of
+all topics. Whoever knows these can also send and delete messages, and answer questions, such as one of
+`ntfy ask` that a script waits for.
 
 **All requests with their arguments** are on the page `/documentation` of the server, such as
 `https://ntfy.example.com/documentation`. The same is at `/openapi.json` for programs, in the

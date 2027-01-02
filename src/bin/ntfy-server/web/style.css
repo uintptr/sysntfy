@@ -124,20 +124,107 @@ body > header > div > p:first-of-type {
     line-height: 1.35;
 }
 
+.buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 1.25rem 0 0;
+}
+
 .button {
-    display: inline-block;
-    margin-top: 0.75rem;
+    width: auto;
+    margin: 0;
     padding: 0.5rem 1.25rem;
+    border: 1px solid #ffffff;
     border-radius: 2rem;
-    background: #ffffff;
-    color: #123f37;
+    background: none;
+    color: #ffffff;
+    font-size: 1.0625rem;
     font-weight: 700;
+    line-height: 1.5;
     text-decoration: none;
 }
 
 .button:hover {
-    background: #d7efe8;
+    background: #ffffff22;
+}
+
+button.button {
+    background: #ffffff;
     color: #123f37;
+}
+
+button.button:hover {
+    background: #d7efe8;
+}
+
+/* The form that sends a message */
+
+#send form {
+    width: min(32rem, 100% - 2rem);
+    max-height: calc(100% - 2rem);
+    margin: 0;
+    padding: 1.5rem;
+    border-radius: 1rem;
+    background: var(--paper);
+    overflow: auto;
+}
+
+#send h2 {
+    margin: 0 0 1rem;
+    font-size: 1.5rem;
+}
+
+#send fieldset {
+    margin: 0;
+}
+
+#send input,
+#send textarea,
+#send select {
+    --pico-form-element-background-color: var(--field);
+    --pico-form-element-border-color: var(--line);
+    --pico-form-element-color: var(--ink);
+    --pico-form-element-active-border-color: var(--link);
+    --pico-form-element-focus-color: var(--link);
+    display: block;
+    margin-bottom: 0.75rem;
+}
+
+#send textarea {
+    resize: vertical;
+}
+
+#send [role="alert"] {
+    margin: 0 0 0.75rem;
+    color: var(--delete);
+}
+
+#send [role="alert"]:empty {
+    display: none;
+}
+
+#send form > div {
+    display: flex;
+    gap: 0.75rem;
+}
+
+#send button {
+    width: auto;
+    margin: 0;
+    padding: 0.5rem 1.25rem;
+    border: 1px solid var(--line);
+    border-radius: 2rem;
+    background: none;
+    color: var(--ink);
+}
+
+#send [type="submit"] {
+    border-color: #1f6f60;
+    background: #1f6f60;
+    color: #ffffff;
+    font-weight: 700;
 }
 
 /* The status bar, which always stays at the bottom */
@@ -188,12 +275,119 @@ body > footer span {
     background: none;
 }
 
-/* Messages of each hour. Each column is as high as the chart, so that it is easy to point at. */
-
 .bubble h2 {
-    margin: 0 0 1rem;
+    margin: 0 0 0.75rem;
     font-size: 1.25rem;
 }
+
+/* The time of the chart */
+
+.periods,
+.periods details form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.periods {
+    --pico-accordion-open-summary-color: #ffffff;
+    position: relative;
+    margin: 0 0 1rem;
+}
+
+/* Its buttons are in the same rows as the one for other times. */
+.periods > form {
+    display: contents;
+}
+
+.periods button,
+.periods details summary:not([role]) {
+    width: auto;
+    margin: 0;
+    padding: 0.25rem 0.7rem;
+    border: 1px solid #ffffff55;
+    border-radius: 2rem;
+    background: none;
+    color: #ffffff;
+    font-size: 0.875rem;
+    line-height: 1.5;
+}
+
+.periods button:hover,
+.periods details summary:hover {
+    background: #ffffff22;
+}
+
+.periods [aria-current]:not([role]) {
+    --pico-accordion-open-summary-color: #123f37;
+    border-color: #ffffff;
+    background: #ffffff;
+    color: #123f37;
+    font-weight: 700;
+}
+
+.periods button:focus:not(:focus-visible) {
+    box-shadow: none;
+}
+
+.periods details {
+    margin: 0;
+}
+
+.periods summary::after {
+    display: none;
+}
+
+/* A menu on top of the chart, as wide as it needs */
+.periods details form {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    z-index: 2;
+    align-items: center;
+    max-width: 100%;
+    margin: 0;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--line);
+    border-radius: 0.75rem;
+    background: var(--paper);
+    color: var(--ink);
+    box-shadow: 0 0.25rem 1.5rem #00000066;
+}
+
+.periods input,
+.periods select {
+    --pico-form-element-background-color: var(--field);
+    --pico-form-element-border-color: var(--line);
+    --pico-form-element-color: var(--ink);
+    --pico-form-element-active-border-color: var(--link);
+    --pico-form-element-focus-color: var(--link);
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding-block: 0.25rem;
+}
+
+.periods input {
+    width: 5rem;
+}
+
+.periods details button {
+    border-color: #1f6f60;
+    background: #1f6f60;
+    font-weight: 700;
+}
+
+.periods details button:hover {
+    background: #123f37;
+}
+
+.periods small {
+    width: 100%;
+    color: var(--soft);
+}
+
+/* Messages as bars. Each column is as high as the chart, so that it is easy to point at. */
 
 .bars {
     display: flex;
@@ -233,7 +427,9 @@ body > footer span {
     background: #ffffff;
     color: #14211e;
     font-size: 0.875rem;
-    white-space: nowrap;
+    width: max-content;
+    max-width: 100%;
+    text-align: center;
     transform: translateX(-50%);
 }
 
@@ -254,20 +450,29 @@ body > footer span {
     font-size: 0.875rem;
 }
 
-.bubble details {
+.bubble > details {
     margin: 0.75rem 0 0;
     border: 0;
     font-size: 0.875rem;
 }
 
-.bubble details summary:not([role]),
-.bubble details[open] > summary:not([role]) {
+.bubble > details > summary:not([role]),
+.bubble > details[open] > summary:not([role]) {
     color: #ffffffbb;
 }
 
 .bubble table {
     --pico-table-border-color: #ffffff33;
     margin: 0;
+}
+
+.bubble th {
+    width: auto;
+}
+
+.bubble td {
+    padding-right: 0;
+    text-align: right;
 }
 
 /* Numbers */

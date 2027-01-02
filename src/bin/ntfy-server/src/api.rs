@@ -19,7 +19,8 @@ use crate::{
     question::Answer,
     request::Request,
     store::{Scheduled, Since},
-    times, web,
+    times::{self, Period},
+    web,
     welcome::{self, Status},
 };
 
@@ -189,6 +190,16 @@ fn filter(request: &Request) -> Result<Filter, Refusal> {
     })
 }
 
+/// Get the time that the chart of the start page shows, such as "36h" or "7 days".
+///
+/// Older messages than `keep` are not there anymore, which would look as if there had been none.
+fn period(request: &Request, keep: i64) -> Period {
+    // The unit can be on its own, since the form has a field for it.
+    let [last, unit] = ["last", "unit"].map(|name| request.parameter(&[name]).unwrap_or_default());
+    let length = times::duration(format!("{last} {unit}")).filter(|seconds| *seconds > 0);
+    Period::new(length.unwrap_or(86_400).min(keep))
+}
+
 impl Api {
     /// Prepare to respond to requests.
     ///
@@ -235,9 +246,11 @@ impl Api {
         {
             return Ok(Reply::Text(format!("sysntfy {VERSION}\n")));
         }
-        let (messages, listeners) = self.hub.statistics()?;
+        let period = period(request, self.hub.keep());
+        let (messages, listeners) = self.hub.statistics(period)?;
         let page = welcome::render(&Status {
             messages,
+            period,
             listeners,
             phones: self
                 .devices
@@ -247,6 +260,11 @@ impl Api {
             uptime: self.started.elapsed(),
             keep: self.hub.keep(),
             feed: self.feed,
+            // Without the feed, nobody can find out which topics there are.
+            topics: match self.feed {
+                Feed::On => self.hub.topics()?,
+                Feed::Off => Vec::new(),
+            },
         });
         Ok(Reply::File(HTML, page.into()))
     }
@@ -627,6 +645,7 @@ mod tests {
     fn the_feed_is_only_there_if_it_is_on() {
         for (feed, is_on) in [(Feed::Off, false), (Feed::On, true)] {
             let api = api_with(feed);
+            send(&api, "POST", "/backups", "1");
             let reply = api.reply(Request::new("GET", "/v1/feed", Vec::new()));
             assert_eq!(matches!(reply, Reply::Stream(_)), is_on);
 
@@ -636,6 +655,30 @@ mod tests {
             };
             let page = String::from_utf8(page).unwrap();
             assert_eq!(page.contains("/web/feed.js"), is_on);
+            assert_eq!(page.contains("backups"), is_on);
+        }
+    }
+
+    #[test]
+    fn the_chart_shows_the_time_that_was_asked_for() {
+        for (target, expected) in [
+            ("/", "24 hours"),
+            ("/?last=7+days", "7 days"),
+            ("/?last=90m", "90 minutes"),
+            // This is how the form sends it.
+            ("/?last=36&unit=hours", "36 hours"),
+            ("/?last=1&unit=days", "24 hours"),
+            // Older messages are gone.
+            ("/?last=30+days", "10 days"),
+            // Nobody gets an error for an address that makes no sense.
+            ("/?last=36", "24 hours"),
+            ("/?last=-5h", "24 hours"),
+            ("/?last=0h", "24 hours"),
+            ("/?last=soon", "24 hours"),
+        ] {
+            let request = Request::new("GET", target, Vec::new());
+
+            assert_eq!(period(&request, 864_000).to_string(), expected, "{target}");
         }
     }
 

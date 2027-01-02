@@ -164,7 +164,8 @@ paths:
       summary: Get the version
       description: |
         Browsers get the [start page](/) instead, with numbers about the server. What counts is whether
-        `text/html` is in the header `Accept`.
+        `text/html` is in the header `Accept`. Its chart is about the last 24 hours, or about another time
+        with an address such as [`/?last=36h`](/?last=36h).
       x-codeSamples:
         - lang: Shell
           source: |
