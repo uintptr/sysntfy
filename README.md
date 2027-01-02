@@ -1,17 +1,33 @@
 # sysntfy
 
-A small desktop client for [ntfy](https://ntfy.sh) notifications. It lives in the menu bar on macOS,
-and in the Window Maker dock on Linux.
+Small apps for [ntfy](https://ntfy.sh) notifications: in the menu bar on macOS, on the iPhone, and in the
+Window Maker dock on Linux. With them come [`ntfy`](#ntfy-command-line), a program for the command line, and
+[a server](#server) of our own.
 
 <p>
-  <img src="assets/screenshots/notifications.png" width="380" alt="The list of notifications">
-  <img src="assets/screenshots/settings.png" width="380" alt="The settings, with quiet hours for one topic">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos-dark.png">
+    <img src="assets/screenshots/macos-light.png" width="360" alt="The list of notifications on macOS, with a picture for each topic">
+  </picture>
+  <img src="assets/screenshots/iphone.png" width="210" alt="The same list on the iPhone">
+  <img src="assets/screenshots/iphone-lock-screen.png" width="210" alt="The lock screen of an iPhone, with the pictures of the topics in the notifications">
 </p>
 
-These are from Linux. In the dock, the number counts the unread notifications, and turns red when one
-of them is urgent:
+- **Delete it once.** A notification that you delete on one device goes away on the others, also from the
+  [lock screen of the iPhone](#iphone). Without a connection, the apps [keep the deletion](#deleting) until the
+  server has it.
+- **A [picture](#pictures) for each topic**, in the lists and in the notifications on the iPhone.
+- **Questions** with buttons, or with an answer that you type, also from scripts.
+- **Quiet hours** for each topic, such as nights and weekends.
+- **Several servers**, such as your own and ntfy.sh.
 
-<img src="assets/screenshots/tile.png" width="144" alt="Two dock tiles: 2 unread in teal, and 3 unread in red">
+On Linux, the number in the dock counts the unread notifications, and turns red when one of them is urgent:
+
+<p>
+  <img src="assets/screenshots/linux.png" width="300" alt="The list of notifications on Linux">
+  <img src="assets/screenshots/linux-settings.png" width="300" alt="The settings on Linux, with quiet hours for one topic">
+  <img src="assets/screenshots/linux-dock.png" width="144" alt="Two dock tiles: 2 unread in teal, and 3 unread in red">
+</p>
 
 ## Install
 
@@ -86,8 +102,15 @@ SYSNTFY_SIGN_IDENTITY=- macos/install.sh
 ### iPhone
 
 The app in `ios/` shows notifications, and takes them off the screen when their messages are deleted
-on another device. Apple delivers them, but does not get their text: the phone fetches that from your
-server. This needs:
+on another device, also while the phone is locked. Here, "Nightly backup finished" is deleted on a computer:
+
+<img src="assets/screenshots/iphone-deletion.gif" width="390" alt="A notification disappears from the lock screen of an iPhone">
+
+The short "Messages were read or deleted" is how the phone learns about it. It makes no sound, and does
+not light up the screen.
+
+Apple delivers the notifications, but does not get their text: the phone fetches that from your server.
+This needs:
 
 - [our own server](src/bin/ntfy-server/README.md),
 - a paid Apple developer account, which Xcode is signed in to,
@@ -138,34 +161,55 @@ taken off the screen, or the app is opened.
 On the iPhone, quiet hours do not hide messages, because an app cannot hide notifications: they arrive
 without a sound, and do not light up the screen.
 
-A message can have an icon, such as `ntfy send mytopic "Backup finished" -i https://example.com/disk.png`.
-On the iPhone, the notification then shows it in place of the app's icon, if it is a PNG or JPEG file of
-at most 1024 by 1024 pixels and 1 MB. [Our own server](src/bin/ntfy-server/README.md#pictures-of-topics)
-can also have a picture for each topic, which messages without an icon get. Set it with
-[`ntfy icon`](#ntfy-command-line).
-
 A message can ask a question, if it is on [our own server](src/bin/ntfy-server/README.md#questions). Pick an
 answer or type one, on the Mac, in the iPhone app, or in the notification on the iPhone. The first
 answer counts, and then all your devices show it. The Linux app cannot answer questions yet.
 
-The trash can deletes a notification from this computer, and asks the server to delete it from your
-other devices: other computers with sysntfy, and the ntfy apps for Android and the web. The one for
-iPhone does not support this yet. A computer that is off deletes it later, as long as the server still
-has the request, which is 12 hours by default.
+A message that is marked as read in ntfy's web app also counts as read here.
+
+On macOS, the settings and notifications are stored in `~/Library/Application Support/sysntfy`.
+
+### Pictures
+
+On [our own server](src/bin/ntfy-server/README.md#pictures-of-topics), each topic can have a picture. Set it
+with [`ntfy icon`](#ntfy-command-line):
+
+```sh
+ntfy icon set builds hammer.png
+```
+
+All new messages of the topic then have it, in the lists on all devices, and in the notifications on the
+iPhone in place of the app's icon.
+
+A message can also bring an icon of its own, which then counts instead, and works with any server:
+
+```sh
+ntfy send builds "Backup finished" -i https://example.com/disk.png
+```
+
+The notification on the iPhone shows it if it is a PNG or JPEG file of at most 1024 by 1024 pixels and 1 MB.
+
+### Deleting
+
+The trash can deletes a notification from this device, and asks the server to delete it from your other
+ones: computers and iPhones with sysntfy, and the ntfy apps for Android and the web. On the iPhone, swipe
+the notification to the left in the list. ntfy's own app for iPhone does not support this yet. A computer
+that is off deletes it later, as long as the server still has the request, which is 12 hours by default.
 
 If the server cannot be reached, for example while a phone changes from Wi-Fi to the mobile network, the
 deletion is tried again a few times, and then whenever the connection to the server works again. This also
 works after a restart of the app. On the iPhone, iOS decides when the app may try this in the background, or
 it happens when you open the app. A newer update of the message ends this, so that it is not deleted as well.
 
-A message that is marked as read in ntfy's web app also counts as read here.
-
-On macOS, the settings and notifications are stored in `~/Library/Application Support/sysntfy`.
-
 ## ntfy (command line)
 
 `ntfy` sends notifications, asks questions, deletes notifications, shows the ones of a topic as they
 arrive, and sets the pictures of topics. The [installer](#install) has it.
+
+<img src="assets/screenshots/ntfy.gif" width="720" alt="A terminal in which ntfy sets a picture, sends a notification, asks a question, and deletes the notification">
+
+To play this in your own terminal, where you can also pause it and copy the commands, use
+[asciinema](https://asciinema.org): `asciinema play assets/ntfy.cast`.
 
 ```sh
 ntfy send builds "tests are green" -t CI
