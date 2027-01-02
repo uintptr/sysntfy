@@ -10,7 +10,7 @@ use std::{
 use ureq::{Agent, http::Request};
 
 use super::{
-    config::Config,
+    config::Server,
     message::{HttpAction, Message},
 };
 
@@ -123,19 +123,23 @@ impl ActionRunner {
     ///
     /// # Arguments
     ///
-    /// * `config` - Server to contact, and the token to use
+    /// * `server` - Server to contact, with the token to use
     /// * `message` - Message to remove
     /// * `wake` - Called when the outcome is known
-    pub fn delete<F>(&mut self, config: &Config, message: &Message, wake: F)
+    pub fn delete<F>(&mut self, server: &Server, message: &Message, wake: F)
     where
         F: FnOnce() + Send + 'static,
     {
-        self.forget_deletions();
         let request = HttpAction {
             label: String::new(),
-            url: format!("{}/{}/{}", config.server, message.topic, message.sequence()),
+            url: format!(
+                "{}/{}/{}",
+                server.address,
+                message.topic,
+                message.sequence()
+            ),
             method: "DELETE".to_owned(),
-            headers: config
+            headers: server
                 .authorization()
                 .map(|value| ("Authorization".to_owned(), value))
                 .into_iter()
@@ -180,7 +184,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::backend::{config::tests::line, message::tests::sample};
+    use crate::backend::{
+        config::tests::{line, server},
+        message::tests::sample,
+    };
 
     /// Accept one request, reply with `status_line`, and return the server's URL and the request.
     fn serve(body: &str, status_line: &'static str) -> (String, thread::JoinHandle<String>) {
@@ -229,16 +236,16 @@ mod tests {
 
     /// Delete a message on a local server that replies with `status_line`.
     fn delete(message: &Message, status_line: &'static str) -> (String, ActionRunner) {
-        let (url, server) = serve("", status_line);
-        let config = Config::from_input(url.as_str(), &[line("cron")], "tk_test").unwrap();
+        let (url, request) = serve("", status_line);
+        let server = server(&url, &[line("cron")], "tk_test");
         let (done, finished) = mpsc::channel();
         let mut runner = ActionRunner::new();
 
-        runner.delete(&config, message, move || done.send(()).unwrap());
+        runner.delete(&server, message, move || done.send(()).unwrap());
         finished.recv().unwrap();
         runner.poll();
 
-        (server.join().unwrap(), runner)
+        (request.join().unwrap(), runner)
     }
 
     #[test]

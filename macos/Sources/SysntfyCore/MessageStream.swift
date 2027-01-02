@@ -19,7 +19,7 @@ enum StreamEvent: Equatable, Sendable {
 
 /// A subscription to the topics of a server.
 struct MessageStream: Equatable, Sendable {
-    let server: String
+    let address: String
     let topics: [String]
     let token: Token?
     /// Delay before the first new attempt. It doubles with every failure.
@@ -30,10 +30,10 @@ struct MessageStream: Equatable, Sendable {
     private static let session = URLSession.ephemeral(silence: 100)
     private static let logger = Logger(subsystem: "sysntfy", category: "stream")
 
-    init(_ configuration: Configuration) {
-        server = configuration.server
-        topics = configuration.topics.map(\.name)
-        token = configuration.token
+    init(_ server: Server) {
+        address = server.address
+        topics = server.topics.map(\.name)
+        token = server.token
     }
 
     /// The request to the server.
@@ -41,7 +41,7 @@ struct MessageStream: Equatable, Sendable {
     /// - Parameter last: Identifier of the last message received, to get only the ones after it.
     ///   Without it, the server sends everything it still has
     func request(after last: String?) throws -> URLRequest {
-        let address = "\(server)/\(topics.joined(separator: ","))/json?since=\(last ?? "all")"
+        let address = "\(address)/\(topics.joined(separator: ","))/json?since=\(last ?? "all")"
         guard let url = URL(string: address) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.authorize(with: token)

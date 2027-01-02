@@ -40,7 +40,7 @@ private func server(_ status: String, _ body: String = "") async throws -> Local
 /// The notification about the question.
 private func push(topic: String, of settings: Configuration) -> PushPayload {
     // Topics are hashed like "<server>/<topic>", and so are notifications.
-    let hash = Message(id: topic, time: 0, topic: settings.server).notificationID
+    let hash = Message(id: topic, time: 0, topic: settings.first.address).notificationID
     return PushPayload(["ntfy": ["topic": hash, "message_id": "q"]])
 }
 

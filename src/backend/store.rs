@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
 use super::{
+    config::{ServerId, TopicId},
     message::{Message, URGENT_PRIORITY},
     quiet_hours::QuietPeriods,
 };
@@ -20,7 +21,8 @@ const SCHEMA: &str = "
         time     INTEGER NOT NULL,
         priority INTEGER NOT NULL,
         read     INTEGER NOT NULL DEFAULT 0,
-        body     TEXT    NOT NULL
+        body     TEXT    NOT NULL,
+        server   TEXT    NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS messages_by_time ON messages (time);
     CREATE INDEX IF NOT EXISTS unread_messages ON messages (priority) WHERE read = 0;
@@ -37,16 +39,17 @@ const SCHEMA: &str = "
 /// does not look for the topic in the empty body of a deleted message, which would be an error.
 const IS_VISIBLE: &str = "
     CASE WHEN priority < ?1 AND body != '' THEN NOT EXISTS (
-        SELECT 1 FROM json_each(?2) WHERE key = json_extract(body, '$.topic') AND value <= time
+        SELECT 1 FROM json_each(?2)
+        WHERE key = server || '/' || json_extract(body, '$.topic') AND value <= time
     ) ELSE 1 END
 ";
 
-/// Condition for a message and its other updates, which have the same topic and sequence.
+/// Condition for a message and its other updates, which have the same server, topic, and sequence.
 ///
 /// As in [`IS_VISIBLE`], `CASE` keeps SQLite away from the empty body of deleted messages.
 const IS_UPDATE: &str = "
-    CASE WHEN body != '' THEN
-        json_extract(body, '$.topic') = ? AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
+    CASE WHEN body != '' THEN server = ? AND json_extract(body, '$.topic') = ?
+        AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
     END
 ";
 
@@ -66,8 +69,20 @@ pub enum StoreError {
 pub struct StoredMessage {
     /// The message as received.
     pub message: Message,
+    /// The server that it is from, which may not be in the settings anymore.
+    pub server: ServerId,
     /// Whether the user has clicked it.
     pub read: bool,
+}
+
+impl StoredMessage {
+    /// The topic that it is from.
+    pub fn topic(&self) -> TopicId {
+        TopicId {
+            server: self.server.clone(),
+            name: self.message.topic.clone(),
+        }
+    }
 }
 
 /// Summary of the unread messages, for the dock tile.
@@ -83,7 +98,10 @@ pub struct Unread {
 fn quiet_starts(quiet: &QuietPeriods) -> Result<String, StoreError> {
     let starts: BTreeMap<_, _> = quiet
         .iter()
-        .map(|(topic, period)| (topic, period.start.as_second()))
+        .map(|(TopicId { server, name }, period)| {
+            let key = format!("{}/{name}", server.as_str());
+            (key, period.start.as_second())
+        })
         .collect();
     Ok(serde_json::to_string(&starts)?)
 }
@@ -100,6 +118,11 @@ impl Store {
         // WAL lets the image thread read while the main thread writes.
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.execute_batch(SCHEMA)?;
+        // Files from before there could be several servers.
+        if !connection.column_exists(None, "messages", "server")? {
+            connection
+                .execute_batch("ALTER TABLE messages ADD COLUMN server TEXT NOT NULL DEFAULT ''")?;
+        }
         Ok(Self { connection })
     }
 
@@ -120,15 +143,17 @@ impl Store {
     /// # Errors
     ///
     /// Returns `StoreError` if the message cannot be written.
-    pub fn insert(&self, message: &Message) -> Result<(), StoreError> {
+    pub fn insert(&self, server: &ServerId, message: &Message) -> Result<(), StoreError> {
         self.connection
             .prepare_cached(
-                "INSERT OR IGNORE INTO messages (id, time, priority, body) VALUES (?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO messages (id, time, priority, server, body)
+                 VALUES (?, ?, ?, ?, ?)",
             )?
             .execute(params![
                 message.id,
                 message.time,
                 message.priority,
+                server.as_str(),
                 serde_json::to_string(message)?
             ])?;
         Ok(())
@@ -141,13 +166,18 @@ impl Store {
     /// # Errors
     ///
     /// Returns `StoreError::Database` if the row cannot be written.
-    pub fn discard(&self, message: &Message) -> Result<(), StoreError> {
+    pub fn discard(&self, server: &ServerId, message: &Message) -> Result<(), StoreError> {
         self.connection
             .prepare_cached(
-                "INSERT OR IGNORE INTO messages (id, time, priority, read, body)
-                 VALUES (?, ?, ?, 1, '')",
+                "INSERT OR IGNORE INTO messages (id, time, priority, server, read, body)
+                 VALUES (?, ?, ?, ?, 1, '')",
             )?
-            .execute(params![message.id, message.time, message.priority])?;
+            .execute(params![
+                message.id,
+                message.time,
+                message.priority,
+                server.as_str()
+            ])?;
         Ok(())
     }
 
@@ -186,12 +216,12 @@ impl Store {
     /// # Errors
     ///
     /// Returns `StoreError::Database` if the update fails.
-    pub fn delete(&self, message: &Message) -> Result<(), StoreError> {
+    pub fn delete(&self, server: &ServerId, message: &Message) -> Result<(), StoreError> {
         self.connection
             .prepare_cached(&format!(
                 "UPDATE messages SET read = 1, body = '' WHERE {IS_UPDATE}"
             ))?
-            .execute([message.topic.as_str(), message.sequence()])?;
+            .execute([server.as_str(), message.topic.as_str(), message.sequence()])?;
         Ok(())
     }
 
@@ -200,7 +230,7 @@ impl Store {
     /// After a reconnection, the server can repeat itself. By then, there may be a new message with
     /// the same sequence, which has to stay as it is. So the event is remembered like a discarded
     /// message.
-    fn once<F>(&self, event: &Message, change: F) -> Result<(), StoreError>
+    fn once<F>(&self, server: &ServerId, event: &Message, change: F) -> Result<(), StoreError>
     where
         F: FnOnce() -> Result<(), StoreError>,
     {
@@ -212,7 +242,7 @@ impl Store {
             return Ok(());
         }
         change()?;
-        self.discard(event)
+        self.discard(server, event)
     }
 
     /// Delete a message, and its other updates, because the server says so.
@@ -220,8 +250,8 @@ impl Store {
     /// # Errors
     ///
     /// Returns `StoreError::Database` if the history cannot be read or written.
-    pub fn apply_deletion(&self, deletion: &Message) -> Result<(), StoreError> {
-        self.once(deletion, || self.delete(deletion))
+    pub fn apply_deletion(&self, server: &ServerId, deletion: &Message) -> Result<(), StoreError> {
+        self.once(server, deletion, || self.delete(server, deletion))
     }
 
     /// Mark a message, and its other updates, as read because the server says so.
@@ -229,11 +259,11 @@ impl Store {
     /// # Errors
     ///
     /// Returns `StoreError::Database` if the history cannot be read or written.
-    pub fn apply_reading(&self, reading: &Message) -> Result<(), StoreError> {
-        self.once(reading, || {
+    pub fn apply_reading(&self, server: &ServerId, reading: &Message) -> Result<(), StoreError> {
+        self.once(server, reading, || {
             self.connection
                 .prepare_cached(&format!("UPDATE messages SET read = 1 WHERE {IS_UPDATE}"))?
-                .execute([reading.topic.as_str(), reading.sequence()])?;
+                .execute([server.as_str(), reading.topic.as_str(), reading.sequence()])?;
             Ok(())
         })
     }
@@ -275,34 +305,38 @@ impl Store {
         quiet: &QuietPeriods,
     ) -> Result<Vec<StoredMessage>, StoreError> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT body, read FROM messages WHERE body != '' AND {IS_VISIBLE}
+            "SELECT body, server, read FROM messages WHERE body != '' AND {IS_VISIBLE}
              ORDER BY time DESC, sequence DESC LIMIT ?3"
         ))?;
         let rows = statement.query_map(
             params![URGENT_PRIORITY, quiet_starts(quiet)?, limit],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            |row| {
+                let server: String = row.get(1)?;
+                Ok((row.get::<_, String>(0)?, server, row.get::<_, bool>(2)?))
+            },
         )?;
         rows.map(|row| {
-            let (body, read) = row?;
+            let (body, server, read) = row?;
             Ok(StoredMessage {
                 message: serde_json::from_str(&body)?,
+                server: server.into(),
                 read,
             })
         })
         .collect()
     }
 
-    /// Identifier of the last message received, used to resume the stream.
+    /// Identifier of the last message received from a server, used to resume the stream.
     ///
     /// # Errors
     ///
     /// Returns `StoreError::Database` if the query fails.
-    pub fn latest_id(&self) -> Result<Option<String>, StoreError> {
+    pub fn latest_id(&self, server: &ServerId) -> Result<Option<String>, StoreError> {
         Ok(self
             .connection
             .query_row(
-                "SELECT id FROM messages ORDER BY sequence DESC LIMIT 1",
-                [],
+                "SELECT id FROM messages WHERE server = ? ORDER BY sequence DESC LIMIT 1",
+                [server.as_str()],
                 |row| row.get(0),
             )
             .optional()?)
@@ -377,10 +411,15 @@ mod tests {
     /// No quiet hours.
     const LOUD: QuietPeriods = QuietPeriods::new();
 
+    /// The server of most tests.
+    fn first() -> ServerId {
+        ServerId::default()
+    }
+
     fn store_with(messages: &[Message]) -> Store {
         let store = Store::initialize(Connection::open_in_memory().unwrap()).unwrap();
         for message in messages {
-            store.insert(message).unwrap();
+            store.insert(&first(), message).unwrap();
         }
         store
     }
@@ -423,7 +462,11 @@ mod tests {
         // The quiet hours of the other topic, "cron", started later.
         let quiet = [("work", 10), ("cron", 14)].map(|(topic, start)| {
             let start = Timestamp::from_second(start).unwrap();
-            (topic.to_owned(), QuietPeriod { start, end: None })
+            let topic = TopicId {
+                server: first(),
+                name: topic.to_owned(),
+            };
+            (topic, QuietPeriod { start, end: None })
         });
         let quiet = QuietPeriods::from(quiet);
         let store = store_with(&[
@@ -434,7 +477,7 @@ mod tests {
             sample("other", 13, 3),
             sample("other-hidden", 14, 3),
         ]);
-        store.delete(&work("deleted", 12, 3)).unwrap();
+        store.delete(&first(), &work("deleted", 12, 3)).unwrap();
 
         assert_eq!(ids(&store, &quiet), ["other", "urgent", "before"]);
         let unread = Unread {
@@ -461,7 +504,7 @@ mod tests {
         let store = store_with(&[sample("a", 1, 3)]);
         store.mark_read("a").unwrap();
 
-        store.insert(&sample("a", 1, 3)).unwrap();
+        store.insert(&first(), &sample("a", 1, 3)).unwrap();
 
         assert_eq!(store.unread(&LOUD).unwrap().count, 0);
         assert_eq!(store.recent(10, &LOUD).unwrap().len(), 1);
@@ -471,8 +514,8 @@ mod tests {
     fn deleted_message_does_not_come_back() {
         let store = store_with(&[sample("a", 1, 3), sample("b", 2, 5)]);
 
-        store.delete(&sample("b", 2, 5)).unwrap();
-        store.insert(&sample("b", 2, 5)).unwrap();
+        store.delete(&first(), &sample("b", 2, 5)).unwrap();
+        store.insert(&first(), &sample("b", 2, 5)).unwrap();
 
         assert_eq!(ids(&store, &LOUD), ["a"]);
         assert_eq!(
@@ -482,7 +525,7 @@ mod tests {
                 urgent: false
             }
         );
-        assert_eq!(store.latest_id().unwrap().as_deref(), Some("b"));
+        assert_eq!(store.latest_id(&first()).unwrap().as_deref(), Some("b"));
     }
 
     #[test]
@@ -499,13 +542,20 @@ mod tests {
             backup("end", "cron"),
         ]);
 
-        store.apply_deletion(&backup("deletion", "cron")).unwrap();
+        store
+            .apply_deletion(&first(), &backup("deletion", "cron"))
+            .unwrap();
         assert_eq!(ids(&store, &LOUD), ["other", "a"]);
         assert_eq!(store.unread(&LOUD).unwrap().count, 2);
-        assert_eq!(store.latest_id().unwrap().as_deref(), Some("deletion"));
+        assert_eq!(
+            store.latest_id(&first()).unwrap().as_deref(),
+            Some("deletion")
+        );
 
-        store.insert(&backup("next", "cron")).unwrap();
-        store.apply_deletion(&backup("deletion", "cron")).unwrap();
+        store.insert(&first(), &backup("next", "cron")).unwrap();
+        store
+            .apply_deletion(&first(), &backup("deletion", "cron"))
+            .unwrap();
         assert_eq!(ids(&store, &LOUD), ["next", "other", "a"]);
     }
 
@@ -517,13 +567,16 @@ mod tests {
         };
         let store = store_with(&[sample("a", 1, 3), backup("start"), backup("end")]);
 
-        store.apply_reading(&backup("reading")).unwrap();
+        store.apply_reading(&first(), &backup("reading")).unwrap();
         assert_eq!(ids(&store, &LOUD), ["end", "start", "a"]);
         assert_eq!(store.unread(&LOUD).unwrap().count, 1);
-        assert_eq!(store.latest_id().unwrap().as_deref(), Some("reading"));
+        assert_eq!(
+            store.latest_id(&first()).unwrap().as_deref(),
+            Some("reading")
+        );
 
-        store.insert(&backup("next")).unwrap();
-        store.apply_reading(&backup("reading")).unwrap();
+        store.insert(&first(), &backup("next")).unwrap();
+        store.apply_reading(&first(), &backup("reading")).unwrap();
         assert_eq!(store.unread(&LOUD).unwrap().count, 2);
     }
 
@@ -531,13 +584,13 @@ mod tests {
     fn discarded_message_never_shows_up_but_moves_the_resume_point() {
         let store = store_with(&[sample("a", 1, 3)]);
 
-        store.discard(&sample("b", 2, 5)).unwrap();
-        store.insert(&sample("b", 2, 5)).unwrap();
-        store.discard(&sample("a", 1, 3)).unwrap();
+        store.discard(&first(), &sample("b", 2, 5)).unwrap();
+        store.insert(&first(), &sample("b", 2, 5)).unwrap();
+        store.discard(&first(), &sample("a", 1, 3)).unwrap();
 
         assert_eq!(store.recent(10, &LOUD).unwrap().len(), 1);
         assert_eq!(store.unread(&LOUD).unwrap().count, 1);
-        assert_eq!(store.latest_id().unwrap().as_deref(), Some("b"));
+        assert_eq!(store.latest_id(&first()).unwrap().as_deref(), Some("b"));
     }
 
     #[test]
@@ -552,9 +605,9 @@ mod tests {
 
     #[test]
     fn latest_id_follows_arrival_order() {
-        assert_eq!(store_with(&[]).latest_id().unwrap(), None);
+        assert_eq!(store_with(&[]).latest_id(&first()).unwrap(), None);
         let store = store_with(&[sample("new", 9, 3), sample("late", 1, 3)]);
-        assert_eq!(store.latest_id().unwrap().as_deref(), Some("late"));
+        assert_eq!(store.latest_id(&first()).unwrap().as_deref(), Some("late"));
     }
 
     #[test]
@@ -568,5 +621,70 @@ mod tests {
         assert_eq!(store.recent(10, &LOUD).unwrap().len(), 1);
         assert_eq!(store.image("https://old").unwrap(), None);
         assert_eq!(store.image("https://new").unwrap().unwrap(), b"2");
+    }
+
+    /// Two servers can have the same topics, and the same identifiers chosen by a publisher.
+    #[test]
+    fn servers_do_not_affect_the_messages_of_each_other() {
+        let [a, b] = ["a", "b"].map(|id| ServerId::from(id.to_owned()));
+        let backup = |id, time| Message {
+            sequence_id: Some("backup".to_owned()),
+            ..sample(id, time, 3)
+        };
+        let store = store_with(&[]);
+        for (id, time, server) in [("a1", 1, &a), ("b1", 2, &b), ("a2", 3, &a), ("b2", 4, &b)] {
+            store.insert(server, &backup(id, time)).unwrap();
+        }
+        let newest = store.recent(1, &LOUD).unwrap().remove(0);
+        assert_eq!(newest.server, b);
+
+        assert_eq!(store.latest_id(&a).unwrap().as_deref(), Some("a2"));
+        assert_eq!(store.latest_id(&b).unwrap().as_deref(), Some("b2"));
+        assert_eq!(store.latest_id(&first()).unwrap(), None);
+
+        let topic = TopicId {
+            server: a.clone(),
+            name: "cron".to_owned(),
+        };
+        let period = QuietPeriod {
+            start: Timestamp::MIN,
+            end: None,
+        };
+        let quiet = QuietPeriods::from([(topic, period)]);
+        assert_eq!(ids(&store, &quiet), ["b2", "b1"]);
+        assert_eq!(store.unread(&quiet).unwrap().count, 2);
+
+        store.apply_reading(&a, &backup("a3", 5)).unwrap();
+        let read = store.recent(10, &LOUD).unwrap().into_iter();
+        let read: Vec<_> = read
+            .filter(|stored| stored.read)
+            .map(|stored| stored.message.id)
+            .collect();
+        assert_eq!(read, ["a2", "a1"]);
+        store.apply_deletion(&b, &backup("b3", 6)).unwrap();
+        assert_eq!(ids(&store, &LOUD), ["a2", "a1"]);
+        assert_eq!(store.latest_id(&a).unwrap().as_deref(), Some("a3"));
+    }
+
+    #[test]
+    fn history_from_before_there_were_several_servers_belongs_to_the_first_one() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                r#"CREATE TABLE messages (sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id TEXT NOT NULL UNIQUE, time INTEGER NOT NULL, priority INTEGER NOT NULL,
+                    read INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL);
+                INSERT INTO messages (id, time, priority, body)
+                VALUES ('a', 1, 3, '{"id":"a","time":1,"topic":"cron"}');"#,
+            )
+            .unwrap();
+
+        // The second time, there is nothing left to do.
+        let store = Store::initialize(connection).unwrap();
+        let store = Store::initialize(store.connection).unwrap();
+
+        assert_eq!(store.latest_id(&first()).unwrap().as_deref(), Some("a"));
+        let newest = store.recent(1, &LOUD).unwrap().remove(0);
+        assert_eq!(newest.server, first());
     }
 }

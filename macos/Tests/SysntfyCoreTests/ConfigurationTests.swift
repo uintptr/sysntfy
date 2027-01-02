@@ -5,17 +5,17 @@ import Testing
 
 @Suite struct ConfigurationTests {
     @Test func inputIsCleanedUp() throws {
-        let configuration = try configuration(
-            server: " https://ntfy.example/ ", topics: "cron, builds cron", token: " ")
+        let server = try server(
+            " https://ntfy.example/ ", topics: "cron, builds cron", token: " ")
 
-        #expect(configuration.server == "https://ntfy.example")
-        #expect(configuration.topics == [Topic(name: "cron"), Topic(name: "builds")])
-        #expect(configuration.token == nil)
+        #expect(server.address == "https://ntfy.example")
+        #expect(server.topics == [Topic(name: "cron"), Topic(name: "builds")])
+        #expect(server.token == nil)
     }
 
     @Test(arguments: ["", "ntfy.sh", "ftp://ntfy.sh", "https://", "https://a b"])
-    func badServerIsRefused(server: String) {
-        #expect(throws: ConfigurationError.invalidServer) { try configuration(server: server) }
+    func badServerIsRefused(address: String) {
+        #expect(throws: ConfigurationError.invalidServer) { try server(address) }
     }
 
     /// The iPhone recognizes notifications by a hash of the address.
@@ -27,51 +27,51 @@ import Testing
         ("https://[fe80::1]:443", "https://[fe80::1]"),
     ])
     func addressIsAlwaysWrittenTheSameWay(typed: String, saved: String) throws {
-        #expect(try configuration(server: typed).server == saved)
+        #expect(try server(typed).address == saved)
     }
 
     @Test func iPhoneOnlyAcceptsAndSuggestsEncryption() throws {
-        var configuration = Configuration()
+        var server = Server()
         for address in ["http://ntfy.example", "ntfy.example"] {
             #expect(throws: ConfigurationError.insecureServer) {
-                try configuration.setServer(address, allowsHTTP: false)
+                try server.setAddress(address, allowsHTTP: false)
             }
         }
-        try configuration.setServer("https://ntfy.example", allowsHTTP: false)
-        #expect(configuration.server == "https://ntfy.example")
+        try server.setAddress("https://ntfy.example", allowsHTTP: false)
+        #expect(server.address == "https://ntfy.example")
     }
 
     @Test(arguments: [
         ("https://a.example/ntfy", "tk_secret"), ("http://a.example", "tk_secret"),
         ("https://b.example", ""), ("https://a.example.evil.example", ""),
     ])
-    func tokenIsOnlyKeptForTheSameComputer(server: String, token: String) throws {
-        var configuration = try configuration(server: "https://a.example", token: "tk_secret")
+    func tokenIsOnlyKeptForTheSameComputer(address: String, token: String) throws {
+        var server = try server("https://a.example", token: "tk_secret")
 
-        try configuration.setServer(server)
+        try server.setAddress(address)
 
-        #expect(configuration.tokenText == token)
+        #expect(server.tokenText == token)
     }
 
     /// Older versions saved the address as it was typed.
     @Test func tokenIsKeptIfTheSavedAddressHasCapitalLetters() throws {
-        let saved = #"{"server":"https://Ntfy.Example","token":"tk_secret","topics":[]}"#
-        var configuration = try JSONDecoder().decode(Configuration.self, from: Data(saved.utf8))
+        let saved = #"{"id":"","address":"https://Ntfy.Example","token":"tk_secret","topics":[]}"#
+        var server = try JSONDecoder().decode(Server.self, from: Data(saved.utf8))
 
-        try configuration.setServer(configuration.server)
+        try server.setAddress(server.address)
 
-        #expect(configuration.server == "https://ntfy.example")
-        #expect(configuration.tokenText == "tk_secret")
+        #expect(server.address == "https://ntfy.example")
+        #expect(server.tokenText == "tk_secret")
     }
 
     @Test(arguments: ["a/b", "café", String(repeating: "x", count: 65)])
     func badTopicIsRefusedAndNothingIsAdded(topic: String) {
-        var configuration = Configuration()
+        var server = Server()
 
         #expect(throws: ConfigurationError.invalidTopic(topic)) {
-            try configuration.addTopics("cron \(topic)")
+            try server.addTopics("cron \(topic)")
         }
-        #expect(configuration.topics.isEmpty)
+        #expect(server.topics.isEmpty)
     }
 
     @Test func printingHidesTheToken() throws {
@@ -86,14 +86,14 @@ import Testing
             #expect(try Configuration.load(from: directory) == Configuration())
             var configuration = try configuration(
                 server: "https://ntfy.example", topics: "a b", token: "tk_secret")
-            configuration.topics[1].isEnabled = false
-            configuration.topics[0].quietHours = quietHours(from: 1, to: 2, days: [3])
+            configuration.first.topics[1].isEnabled = false
+            configuration.first.topics[0].quietHours = quietHours(from: 1, to: 2, days: [3])
 
             try configuration.save(to: directory)
             try configuration.save(to: directory)
 
             #expect(try Configuration.load(from: directory) == configuration)
-            #expect(configuration.ignores("b") && !configuration.ignores("a"))
+            #expect(configuration.first.ignores("b") && !configuration.first.ignores("a"))
             #expect(
                 try FileManager.default.contentsOfDirectory(atPath: directory.path()).count == 1)
             let file = directory.appending(path: "config.json").path()
@@ -110,6 +110,70 @@ import Testing
             let expected = try configuration(server: "https://a.example", topics: "b")
             #expect(try Configuration.load(from: directory) == expected)
         }
+    }
+
+    @Test func fileWithOneServerIsReadAndReplaced() async throws {
+        try await withDirectory { directory in
+            let hours = #"{"isEnabled":true,"start":1,"end":2,"days":[3]}"#
+            let old = """
+                {"server":"https://a.example","token":"tk_secret",
+                "topics":[{"name":"b","isEnabled":false,"quietHours":\(hours)}]}
+                """
+            try Data(old.utf8).write(to: directory.appending(path: "config.json"))
+
+            var settings = try Configuration.load(from: directory)
+            #expect(settings.servers.map(\.address) == ["https://a.example"])
+            // The messages in the history belong to it.
+            #expect(settings.first.id == "")
+            #expect(settings.first.tokenText == "tk_secret")
+            let nights = quietHours(from: 1, to: 2, days: [3])
+            #expect(
+                settings.first.topics == [Topic(name: "b", isEnabled: false, quietHours: nights)])
+
+            _ = try settings.add("https://b.example", topics: "b", token: "tk_other")
+            try settings.save(to: directory)
+            #expect(try Configuration.load(from: directory) == settings)
+        }
+    }
+
+    @Test func brokenFileIsReportedInsteadOfReplaced() async throws {
+        try await withDirectory { directory in
+            for text in ["{", "{}", #"{"servers":[{"id":""}]}"#] {
+                try Data(text.utf8).write(to: directory.appending(path: "config.json"))
+                #expect(throws: (any Error).self) { try Configuration.load(from: directory) }
+            }
+        }
+    }
+
+    @Test func serverIsOnlyThereOnceAndOneAlwaysStays() throws {
+        var settings = try configuration(server: "https://a.example")
+        let id = try settings.add("https://b.example")
+        #expect(throws: ConfigurationError.knownServer) { try settings.add("https://A.example/") }
+        var server = try #require(settings.server(id))
+        try server.setAddress("https://a.example")
+        #expect(throws: ConfigurationError.knownServer) { try settings.update(server) }
+        #expect(settings.servers.map(\.address) == ["https://a.example", "https://b.example"])
+
+        try server.setAddress("https://c.example")
+        try settings.update(server)
+        #expect(settings.servers.map(\.id) == ["", id])
+        settings.remove("")
+        #expect(settings.servers.map(\.address) == ["https://c.example"])
+        settings.remove(id)
+        #expect(settings.servers.count == 1)
+    }
+
+    @Test func topicsAreToldApartByTheirServerOnlyIfNeeded() throws {
+        var settings = try configuration(server: "https://a.example:8080/x", topics: "cron mail")
+        let other = try settings.add("https://b.example", topics: "cron")
+        func label(_ name: String, on server: Server.ID) -> String {
+            settings.label(of: TopicID(server: server, name: name))
+        }
+
+        #expect(label("cron", on: "") == "cron (a.example:8080/x)")
+        #expect(label("cron", on: other) == "cron (b.example)")
+        #expect(label("mail", on: "") == "mail")
+        #expect(label("cron", on: "gone") == "cron")
     }
 
     @Test func settingsOfTheRustAppAreUsedUntilThereAreNewOnes() async throws {
@@ -155,16 +219,32 @@ import Testing
 
             let imported = try Configuration.load(from: directory)
 
-            #expect(imported.server == "https://ntfy.example")
+            #expect(imported.first.address == "https://ntfy.example")
             let nights = quietHours(from: 22 * 60 + 30, to: 7 * 60 + 5, days: [1, 6])
             #expect(
-                imported.topics == [
+                imported.first.topics == [
                     Topic(name: "cron", quietHours: QuietHours(days: [])),
                     Topic(name: "builds", isEnabled: false, quietHours: nights),
                 ])
-            #expect(imported.tokenText == "tk_secret")
+            #expect(imported.first.tokenText == "tk_secret")
 
             try Configuration().save(to: directory)
+            #expect(try Configuration.load(from: directory) == Configuration())
+        }
+    }
+
+    /// Half of it could be understood, but then the token would go to the wrong server.
+    @Test func newFileOfTheRustAppIsNotUsed() async throws {
+        try await withDirectory { directory in
+            let new = """
+                [[servers]]
+                id = ""
+                address = "https://ntfy.example"
+                topics = ["cron"]
+                token = "tk_secret"
+                """
+            try Data(new.utf8).write(to: directory.appending(path: "config.toml"))
+
             #expect(try Configuration.load(from: directory) == Configuration())
         }
     }
@@ -172,8 +252,8 @@ import Testing
     @Test func rustFileWithoutOptionalFieldsIsRead() throws {
         let configuration = try Configuration(rustFile: "topics = [\"cron\"]")
 
-        #expect(configuration.server == "https://ntfy.sh")
-        #expect(configuration.topics == [Topic(name: "cron")])
-        #expect(configuration.token == nil)
+        #expect(configuration.first.address == "https://ntfy.sh")
+        #expect(configuration.first.topics == [Topic(name: "cron")])
+        #expect(configuration.first.token == nil)
     }
 }

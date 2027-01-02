@@ -1,11 +1,11 @@
-//! The settings page: server, topics, and token.
+//! The settings page: servers, with their topics and tokens.
 
 use eframe::egui::{
     Align, Button, Color32, DragValue, Id, Layout, Margin, ScrollArea, TextEdit, Ui, vec2,
 };
 use jiff::{SignedDuration, civil::Time};
 
-use crate::backend::{Config, QuietHours, TopicLine, VERSION};
+use crate::backend::{Config, ConfigError, QuietHours, Server, ServerId, TopicLine, VERSION};
 
 use super::{
     theme::{regular, semibold},
@@ -23,13 +23,24 @@ pub enum SettingsRequest {
     Quit,
 }
 
-/// Text being edited. It is kept while the window is hidden.
-#[derive(Default)]
-pub struct SettingsForm {
-    server: String,
+/// Text being edited for one server.
+struct ServerForm {
+    id: ServerId,
+    address: String,
     topics: Vec<TopicLine>,
     token: String,
+}
+
+/// Text being edited. It is kept while the window is hidden.
+pub struct SettingsForm {
+    servers: Vec<ServerForm>,
     error: Option<String>,
+}
+
+/// What a click below a server changes.
+enum ServerChange {
+    Add,
+    Remove(usize),
 }
 
 const FIELD_MARGIN: Margin = Margin::symmetric(8, 5);
@@ -52,8 +63,12 @@ fn show_field(ui: &mut Ui, label: &str, field: TextEdit<'_>) {
     ui.add_space(12.0);
 }
 
-fn topic_field_id(index: usize) -> Id {
-    Id::unique(("settings-topic", index))
+fn address_field_id(server: &ServerId) -> Id {
+    Id::unique(("settings-address", server.as_str()))
+}
+
+fn topic_field_id(server: &ServerId, index: usize) -> Id {
+    Id::unique(("settings-topic", server.as_str(), index))
 }
 
 fn minutes_after_midnight(time: Time) -> f64 {
@@ -113,7 +128,7 @@ fn show_quiet_hours(ui: &mut Ui, hours: &mut QuietHours) {
 }
 
 /// Draw one line per topic, and always at least one.
-fn show_topics(ui: &mut Ui, topics: &mut Vec<TopicLine>) {
+fn show_topics(ui: &mut Ui, server: &ServerId, topics: &mut Vec<TopicLine>) {
     ui.label(semibold("Topics"));
     let hint = "Turn a topic off to ignore its new messages for now. The moon sets quiet hours: new \
                 messages stay hidden until they end, except for high-priority ones.";
@@ -127,7 +142,7 @@ fn show_topics(ui: &mut Ui, topics: &mut Vec<TopicLine>) {
             let ignored_color = (!topic.enabled).then(|| ui.visuals().weak_text_color());
             ui.add(
                 TextEdit::singleline(&mut topic.name)
-                    .id(topic_field_id(index))
+                    .id(topic_field_id(server, index))
                     .hint_text("Topic name")
                     .text_color_opt(ignored_color)
                     .margin(FIELD_MARGIN)
@@ -150,7 +165,7 @@ fn show_topics(ui: &mut Ui, topics: &mut Vec<TopicLine>) {
     }
     let added = ui.button(regular("Add topic")).clicked();
     if added {
-        ui.memory_mut(|memory| memory.request_focus(topic_field_id(topics.len())));
+        ui.memory_mut(|memory| memory.request_focus(topic_field_id(server, topics.len())));
     }
     if added || topics.is_empty() {
         topics.push(TopicLine {
@@ -162,18 +177,121 @@ fn show_topics(ui: &mut Ui, topics: &mut Vec<TopicLine>) {
     ui.add_space(12.0);
 }
 
-impl SettingsForm {
-    /// Fill the form from a configuration.
-    pub fn new(config: &Config) -> Self {
+impl ServerForm {
+    fn new(server: &Server) -> Self {
         Self {
-            server: config.server.clone(),
-            topics: config.topic_lines(),
-            token: config
+            id: server.id.clone(),
+            address: server.address.clone(),
+            topics: server.topic_lines(),
+            token: server
                 .token
                 .as_ref()
                 .map(|token| token.expose().to_owned())
                 .unwrap_or_default(),
+        }
+    }
+
+    /// The form for a server that is not saved yet.
+    fn empty() -> Self {
+        Self {
+            id: ServerId::unique(),
+            address: String::new(),
+            topics: Vec::new(),
+            token: String::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        let topics = self.topics.iter().map(|topic| &topic.name);
+        [&self.address, &self.token]
+            .into_iter()
+            .chain(topics)
+            .all(|text| text.trim().is_empty())
+    }
+
+    fn show(&mut self, ui: &mut Ui) {
+        let address = TextEdit::singleline(&mut self.address)
+            .id(address_field_id(&self.id))
+            .hint_text("https://ntfy.sh");
+        show_field(ui, "Server", address);
+        show_topics(ui, &self.id, &mut self.topics);
+        let token = TextEdit::singleline(&mut self.token)
+            .hint_text("tk_...")
+            .password(true);
+        show_field(ui, "Access token (optional)", token);
+    }
+}
+
+/// Draw the buttons below the fields of a server.
+///
+/// # Arguments
+///
+/// * `ui` - Where to draw
+/// * `index` - Position of the server
+/// * `count` - Number of servers. One always has to stay
+fn show_server_buttons(ui: &mut Ui, index: usize, count: usize) -> Option<ServerChange> {
+    let mut change = None;
+    ui.horizontal(|ui| {
+        if count > 1 && ui.button(regular("Remove server")).clicked() {
+            change = Some(ServerChange::Remove(index));
+        }
+        let is_last = index.saturating_add(1) == count;
+        if is_last && ui.button(regular("Add server")).clicked() {
+            change = Some(ServerChange::Add);
+        }
+    });
+    change
+}
+
+impl SettingsForm {
+    /// Fill the form from a configuration.
+    pub fn new(config: &Config) -> Self {
+        Self {
+            servers: config.servers.iter().map(ServerForm::new).collect(),
             error: None,
+        }
+    }
+
+    /// Validate what was typed. Servers without anything typed are left out.
+    fn config(&self) -> Result<Config, ConfigError> {
+        let servers = self.servers.iter().filter(|server| {
+            // If there is no other one, the error explains what is missing.
+            self.servers.len() == 1 || !server.is_empty()
+        });
+        let servers = servers.map(|server| {
+            let id = server.id.clone();
+            Server::from_input(id, &server.address, &server.topics, &server.token)
+        });
+        Config::new(servers.collect::<Result<_, _>>()?)
+    }
+
+    fn show_servers(&mut self, ui: &mut Ui) {
+        let count = self.servers.len();
+        let mut change = None;
+        for (index, server) in self.servers.iter_mut().enumerate() {
+            // Otherwise, removing a server would give the state of its fields to the next one.
+            ui.push_id(server.id.as_str().to_owned(), |ui| {
+                server.show(ui);
+                let clicked = show_server_buttons(ui, index, count);
+                change = change.take().or(clicked);
+            });
+            ui.add_space(12.0);
+            if count > 1 {
+                ui.separator();
+                ui.add_space(12.0);
+            }
+        }
+        match change {
+            Some(ServerChange::Add) => {
+                let server = ServerForm::empty();
+                let field = address_field_id(&server.id);
+                ui.memory_mut(|memory| memory.request_focus(field));
+                self.servers.push(server);
+            }
+            Some(ServerChange::Remove(index)) => {
+                self.servers.remove(index);
+            }
+            None => {}
         }
     }
 
@@ -195,7 +313,7 @@ impl SettingsForm {
             let save = Button::new(semibold("Save").color(Color32::WHITE))
                 .fill(ui.visuals().selection.bg_fill);
             if ui.add(save).clicked() {
-                match Config::from_input(&self.server, &self.topics, &self.token) {
+                match self.config() {
                     Ok(config) => request = Some(SettingsRequest::Save(config)),
                     Err(error) => self.error = Some(error.to_string()),
                 }
@@ -222,13 +340,7 @@ impl SettingsForm {
             .show(ui, |ui| {
                 ui.heading(semibold("Settings"));
                 ui.add_space(12.0);
-                let server = TextEdit::singleline(&mut self.server).hint_text("https://ntfy.sh");
-                show_field(ui, "Server", server);
-                show_topics(ui, &mut self.topics);
-                let token = TextEdit::singleline(&mut self.token)
-                    .hint_text("tk_...")
-                    .password(true);
-                show_field(ui, "Access token (optional)", token);
+                self.show_servers(ui);
                 if let Some(error) = &self.error {
                     ui.colored_label(ALERT_COLOR, regular(error));
                 }
@@ -246,12 +358,12 @@ mod tests {
     use eframe::egui::{Context, Event, Key, Modifiers, RawInput, Shape};
 
     use super::*;
-    use crate::backend::line;
+    use crate::backend::{config, line, server};
 
-    /// Press keys one after another on a form with two topics, and return the resulting lines.
-    fn press(keys: &[Key]) -> Vec<TopicLine> {
-        let config = Config::from_input("https://ntfy.sh", &[line("cron, builds")], "").unwrap();
-        let mut form = SettingsForm::new(&config);
+    /// Press keys one after another on a form with two topics, and return the resulting form.
+    fn press_keys(keys: &[Key]) -> SettingsForm {
+        let server = server("https://ntfy.sh", &[line("cron, builds")], "");
+        let mut form = SettingsForm::new(&Config::new(vec![server]).unwrap());
         let ctx = Context::default();
         let mut frame = |events| {
             let input = RawInput {
@@ -275,13 +387,72 @@ mod tests {
                 }]);
             }
         }
-        form.topics
+        form
+    }
+
+    fn last_server(form: &mut SettingsForm) -> &mut ServerForm {
+        form.servers.last_mut().unwrap()
+    }
+
+    /// Like [`press_keys`], but return the topics.
+    fn press(keys: &[Key]) -> Vec<TopicLine> {
+        press_keys(keys).servers.remove(0).topics
+    }
+
+    /// "Add server" is after the address, two topics with four fields each, "Add topic", and the
+    /// token.
+    fn keys_that_add_a_server() -> Vec<Key> {
+        [vec![Key::Tab; 12], vec![Key::Space]].concat()
+    }
+
+    #[test]
+    fn added_server_can_be_removed_again() {
+        // The focus moves to the new address. "Remove server" is after its only topic, which is
+        // empty, "Add topic", and the token.
+        let keys = [
+            keys_that_add_a_server(),
+            vec![Key::Tab; 7],
+            vec![Key::Space],
+        ];
+
+        let form = press_keys(&keys.concat());
+
+        let ids: Vec<_> = form.servers.iter().map(|server| &server.id).collect();
+        assert_eq!(ids, [&ServerId::default()]);
+    }
+
+    #[test]
+    fn added_server_is_saved_once_something_was_typed() {
+        let mut form = press_keys(&keys_that_add_a_server());
+        assert_eq!(form.servers.len(), 2);
+        assert_eq!(form.config().unwrap().servers.len(), 1);
+
+        last_server(&mut form).topics = vec![line("cron")];
+        assert!(matches!(form.config(), Err(ConfigError::InvalidServer)));
+        last_server(&mut form).address = "https://ntfy.sh/".to_owned();
+        assert!(matches!(
+            form.config(),
+            Err(ConfigError::DuplicateServer(_))
+        ));
+
+        last_server(&mut form).address = "https://ntfy.example".to_owned();
+        let config = form.config().unwrap();
+        let ids: Vec<_> = config.servers.iter().map(|server| &server.id).collect();
+        assert_eq!(ids, [&ServerId::default(), &last_server(&mut form).id]);
+        assert_eq!(config.servers.last().unwrap().topics, ["cron"]);
+    }
+
+    #[test]
+    fn form_without_any_server_is_refused() {
+        let mut form = SettingsForm::new(&config(&["https://ntfy.sh"]));
+        form.servers = vec![ServerForm::empty()];
+
+        assert!(matches!(form.config(), Err(ConfigError::InvalidServer)));
     }
 
     #[test]
     fn page_shows_the_running_version() {
-        let config = Config::from_input("https://ntfy.sh", &[line("cron")], "").unwrap();
-        let mut form = SettingsForm::new(&config);
+        let mut form = SettingsForm::new(&config(&["https://ntfy.sh"]));
 
         let output = Context::default().run_ui(RawInput::default(), |ui| {
             form.show(ui);

@@ -48,7 +48,7 @@ extension Session {
         try await withDirectory { directory in
             let session = try Session(directory: directory)
             var settings = try configuration(server: deadServer, topics: "cron noisy")
-            settings.topics[1].isEnabled = false
+            settings.first.topics[1].isEnabled = false
             try session.save(settings)
             session.loadHistory()
             let now = Int(Date.now.timeIntervalSince1970)
@@ -71,7 +71,7 @@ extension Session {
             var time = morning - 60
             let session = try Session(directory: directory, now: { time })
             var settings = try configuration(server: deadServer, topics: "cron work")
-            settings.topics[1].quietHours = quietHours(days: [])
+            settings.first.topics[1].quietHours = quietHours(days: [])
             try session.save(settings)
             session.loadHistory()
             let now = Int(time.timeIntervalSince1970)
@@ -80,7 +80,10 @@ extension Session {
 
             session.receive(work, sample("cron", time: now))
             session.markAllRead()
-            #expect(session.quietPeriods.mapValues(\.end) == ["work": morning])
+            #expect(
+                session.quietPeriods.mapValues(\.end) == [
+                    TopicID(server: session.configuration.first.id, name: "work"): morning
+                ])
             #expect(session.ids == ["cron"])
             #expect(session.unread.count == 0)
 
@@ -93,7 +96,7 @@ extension Session {
             time = morning - 60
             session.receive(.online)
             #expect(session.ids == ["cron"])
-            settings.topics[1].quietHours.isEnabled = false
+            settings.first.topics[1].quietHours.isEnabled = false
             try session.save(settings)
             #expect(session.ids == ["cron", "work"])
         }
@@ -102,7 +105,7 @@ extension Session {
     @Test func quietHoursOnlyHideMessagesWhereThatIsWanted() async throws {
         try await withDirectory { directory in
             var settings = try configuration(server: deadServer)
-            settings.topics[0].quietHours = quietHours(days: Set(1...7))
+            settings.first.topics[0].quietHours = quietHours(days: Set(1...7))
             for (hides, ids) in [(true, []), (false, ["a"])] {
                 let session = try Session(
                     directory: directory, isPaused: true, hidesQuietMessages: hides)
@@ -369,13 +372,122 @@ extension Session {
                 return
             }
 
-            settings.topics[0].isEnabled = false
+            settings.first.topics[0].isEnabled = false
             try session.save(settings)
             #expect(session.status != .connecting)
 
             try session.save(Configuration())
             #expect(session.status == .noTopics)
             #expect(session.configuration == Configuration())
+        }
+    }
+
+    /// A reply with a message, after which the connection stays open.
+    private func server(sending id: String) async throws -> LocalServer {
+        let line =
+            #"{"id":"\#(id)","time":\#(Int(Date.now.timeIntervalSince1970)),"#
+            + #""event":"message","topic":"cron"}"#
+        return try await LocalServer(
+            reply: "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n\(line)\n",
+            after: .stayOpen)
+    }
+
+    @Test func everyServerHasItsOwnConnection() async throws {
+        try await withDirectory { directory in
+            let (first, second) = (try await server(sending: "a"), try await server(sending: "b"))
+            let session = try Session(directory: directory)
+            session.loadHistory()
+            var settings = try configuration(server: first.address, token: "tk_first")
+            try session.save(settings)
+            try await eventually { session.ids == ["a"] }
+            let id = try settings.add(second.address, token: "tk_second")
+            try session.save(settings)
+            try await eventually { session.unread.count == 2 && session.status == .online }
+
+            #expect(session.messages.first { $0.id == "b" }?.topic.server == id)
+            #expect(session.statuses == ["": .online, id: .online])
+
+            session.delete("b")
+            let toSecond = try await second.requests.first(2)
+            settings.remove(id)
+            try session.save(settings)
+            #expect(session.statuses == ["": .online])
+
+            // It did not have to connect again when the other one came and went.
+            let toFirst = await first.stop()
+            #expect(toFirst.count == 1)
+            #expect(toFirst[0].hasPrefix("GET /cron/json?since=all "))
+            #expect(toFirst[0].contains("tk_first"))
+            // The last message of the first server says nothing about this one.
+            #expect(toSecond[0].hasPrefix("GET /cron/json?since=all "))
+            #expect(toSecond[1].hasPrefix("DELETE /cron/b "))
+            #expect(toSecond.allSatisfy { $0.contains("tk_second") && !$0.contains("tk_first") })
+        }
+    }
+
+    @Test func statusTellsWhichServerHasAProblem() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            var settings = try configuration(server: "https://a.example")
+            let id = try settings.add("https://b.example")
+            try session.save(settings)
+            #expect(session.status == .connecting)
+
+            session.receive(.online)
+            #expect(session.status == .connecting)
+            session.receive(.online, from: id)
+            #expect(session.status == .online)
+            session.receive(.offline("Oops."), from: id)
+            #expect(session.status == .offline("b.example: Oops."))
+
+            // A server without topics is not used.
+            settings.first.topics = []
+            try session.save(settings)
+            session.receive(.offline("Oops."), from: id)
+            #expect(session.status == .offline("Oops."))
+        }
+    }
+
+    @Test func topicsAreTurnedOffForTheirServerOnly() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            session.loadHistory()
+            var settings = try configuration(server: "https://a.example")
+            let id = try settings.add("https://b.example")
+            settings.first.topics[0].isEnabled = false
+            try session.save(settings)
+
+            session.receive(.message(sample("a")))
+            session.receive(.message(sample("b")), from: id)
+
+            #expect(session.ids == ["b"])
+        }
+    }
+
+    /// Its messages stay until they expire, but nobody can be told about them.
+    @Test func messagesOfARemovedServerAreOnlyDeletedHere() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            session.loadHistory()
+            var settings = try configuration(server: deadServer)
+            let id = try settings.add("http://localhost:1")
+            try session.save(settings)
+            session.receive(.message(sample("a")), from: id)
+            session.receive(.message(sample("b")), from: id)
+            settings.remove(id)
+            try session.save(settings)
+            #expect(session.messages.count == 2)
+
+            session.delete("a")
+            session.answer("b", with: Answer(text: "Hi"))
+            await session.finish()
+
+            #expect(session.ids == ["b"])
+            #expect(session.failedDeletion == nil)
+            #expect(
+                session.answerStatus("b")
+                    == .failed(
+                        "Your answer was not sent. Its server is not in the settings anymore."))
         }
     }
 

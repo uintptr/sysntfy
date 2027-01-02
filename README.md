@@ -115,6 +115,12 @@ with an IP address such as `192.168.1.5`, or a name that ends in `.local`.
 3. Left-click the icon to see your notifications. The red bubble on macOS, or the number on Linux,
    counts the unread ones.
 
+To follow topics on more than one server, such as your own and ntfy.sh, click "Add Server" in the
+settings. Each server has its own topics and access token, which no other server gets. If two servers
+have a topic with the same name, each notification also shows its server. On the iPhone, messages from
+servers without [our additions to ntfy](https://github.com/uintptr/ntfy/blob/sysntfy/SYSNTFY.md) only
+show up when you open the app.
+
 Turn a topic off in the settings to ignore its new messages for a while. The version that is running
 is at the bottom of the settings.
 

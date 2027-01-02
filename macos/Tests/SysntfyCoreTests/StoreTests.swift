@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 
 @testable import SysntfyCore
@@ -15,6 +16,10 @@ extension Store {
     fileprivate func ids(limit: Int = 10) throws -> [String] {
         try recent(limit: limit).map(\.id)
     }
+}
+
+private func topic(_ name: String, on server: Server.ID = "") -> TopicID {
+    TopicID(server: server, name: name)
 }
 
 @Suite struct StoreTests {
@@ -36,7 +41,7 @@ extension Store {
             return message
         }
         // The quiet hours of the other topic, "cron", started later.
-        let quiet = ["work": 10, "cron": 14].mapValues {
+        let quiet = [topic("work"): 10, topic("cron"): 14].mapValues {
             QuietPeriod(start: Date(timeIntervalSince1970: $0), end: nil)
         }
         let store = try store(
@@ -186,6 +191,59 @@ extension Store {
         message.title = "it's \"quoted\" \u{1F389}"
 
         #expect(try store(message).recent(limit: 1).first?.message == message)
+    }
+
+    /// Two servers can have the same topics, and the same identifiers chosen by a publisher.
+    @Test func serversDoNotAffectTheMessagesOfEachOther() throws {
+        func backup(_ id: String, time: Int) -> Message {
+            var message = sample(id, time: time)
+            message.sequenceID = "backup"
+            return message
+        }
+        let store = try Store(path: ":memory:")
+        for (id, time, server) in [("a1", 1, "a"), ("b1", 2, "b"), ("a2", 3, "a"), ("b2", 4, "b")] {
+            try store.insert(backup(id, time: time), from: server)
+        }
+        #expect(
+            try store.recent(limit: 2).map(\.topic) == ["b", "a"].map { topic("cron", on: $0) })
+
+        #expect(try store.latestID(from: "a") == "a2")
+        #expect(try store.latestID(from: "b") == "b2")
+        #expect(try store.latestID(from: "c") == nil)
+
+        let quiet = [topic("cron", on: "a"): QuietPeriod(start: .distantPast, end: nil)]
+        #expect(try store.recent(limit: 10, during: quiet).map(\.id) == ["b2", "b1"])
+        #expect(try store.unread(during: quiet).count == 2)
+
+        #expect(try store.apply(reading: backup("a3", time: 5), from: "a"))
+        #expect(try store.recent(limit: 10).filter(\.isRead).map(\.id) == ["a2", "a1"])
+        #expect(try store.apply(deletion: backup("b3", time: 6), from: "b"))
+        #expect(try store.ids() == ["a2", "a1"])
+        #expect(try store.latestID(from: "a") == "a3")
+    }
+
+    @Test func historyFromBeforeThereWereSeveralServersBelongsToTheFirstOne() async throws {
+        try await withDirectory { directory in
+            let path = directory.appending(path: "history.db").path()
+            var connection: OpaquePointer?
+            #expect(sqlite3_open(path, &connection) == SQLITE_OK)
+            let old = """
+                CREATE TABLE messages (sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id TEXT NOT NULL UNIQUE, time INTEGER NOT NULL, priority INTEGER NOT NULL,
+                    read INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL);
+                INSERT INTO messages (id, time, priority, body)
+                VALUES ('a', 1, 3, '{"id":"a","time":1,"topic":"cron"}');
+                """
+            #expect(sqlite3_exec(connection, old, nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(connection)
+
+            // The second time, there is nothing left to do.
+            for _ in 1...2 {
+                let store = try Store(path: path)
+                #expect(try store.latestID() == "a")
+                #expect(try store.recent(limit: 1).map(\.topic) == [topic("cron")])
+            }
+        }
     }
 
     @Test func unusableFileIsReported() {

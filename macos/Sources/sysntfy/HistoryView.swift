@@ -80,8 +80,9 @@ struct HistoryView: View {
         guard session.quietPeriods.count == 1 else {
             return "\(session.quietPeriods.count) quiet topics"
         }
-        guard let end = period.end else { return "\(topic) is quiet" }
-        return "\(topic) is quiet until \(end.formatted(.dateTime.weekday().hour().minute()))"
+        let name = session.configuration.label(of: topic)
+        guard let end = period.end else { return "\(name) is quiet" }
+        return "\(name) is quiet until \(end.formatted(.dateTime.weekday().hour().minute()))"
     }
 
     private var status: String {

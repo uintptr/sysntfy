@@ -12,6 +12,9 @@ public struct Badge: Sendable {
             let time: Int
             /// When this phone got to know about it.
             let added: Date
+            /// Hash of its topic, if only the notification is here. It tells which server the
+            /// message will come from.
+            var topic: String?
         }
 
         /// The unread messages, by identifier.
@@ -63,7 +66,10 @@ public struct Badge: Sendable {
         -> (String, List.Entry)?
     {
         guard let notificationID, let id = payload.messageID else { return nil }
-        return (id, .init(notificationID: notificationID, time: payload.time, added: .now))
+        let entry = List.Entry(
+            notificationID: notificationID, time: payload.time, added: .now,
+            topic: payload.topicHash)
+        return (id, entry)
     }
 
     /// Whether the message of a notification was read or deleted before the notification arrived.

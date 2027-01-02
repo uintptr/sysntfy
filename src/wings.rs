@@ -18,7 +18,7 @@ use std::{
 use anyhow::{Context, Result};
 
 use crate::{
-    backend::{ConnectionStatus, Paths, Session, StoredMessage},
+    backend::{Config, ConnectionStatus, Paths, Session, StoredMessage},
     dock::{Anchor, Dock, DockEvent, Face},
 };
 
@@ -63,7 +63,7 @@ fn title(stored: &StoredMessage) -> String {
         .join(" ")
 }
 
-fn list_row(stored: &StoredMessage) -> String {
+fn list_row(config: &Config, stored: &StoredMessage) -> String {
     let message = &stored.message;
     let mark = match (stored.read, message.is_urgent()) {
         (true, _) => Mark::Read,
@@ -77,10 +77,11 @@ fn list_row(stored: &StoredMessage) -> String {
     } else {
         &title
     };
-    toolkit::row(mark, &message.topic, &message.age(), shown)
+    let topic = config.label(&stored.topic());
+    toolkit::row(mark, &topic, &message.age(), shown)
 }
 
-fn status_text(status: &ConnectionStatus) -> String {
+fn status_text(status: ConnectionStatus) -> String {
     match status {
         ConnectionStatus::Online => String::new(),
         ConnectionStatus::NoTopics => "No topics yet.".to_owned(),
@@ -95,7 +96,7 @@ impl App {
         let face = Face {
             unread: unread.count,
             urgent: unread.urgent,
-            online: *self.session.status() == ConnectionStatus::Online,
+            online: self.session.status() == ConnectionStatus::Online,
         };
         if let Err(error) = self.dock.show(face) {
             tracing::error!("{error}");
@@ -113,7 +114,8 @@ impl App {
         };
         let message = &stored.message;
         let (_, labels) = message.split_tags();
-        let origin = [&[message.topic.as_str()], labels.as_slice()].concat();
+        let topic = self.session.config().label(&stored.topic());
+        let origin = [&[topic.as_str()], labels.as_slice()].concat();
         self.widgets
             .text
             .set(&origin.join(", "), &title(stored), &message.text);
@@ -126,7 +128,11 @@ impl App {
             return;
         }
         let messages = self.session.messages();
-        let rows: Vec<_> = messages.iter().map(list_row).collect();
+        let config = self.session.config();
+        let rows: Vec<_> = messages
+            .iter()
+            .map(|stored| list_row(config, stored))
+            .collect();
         if rows != self.rows {
             let selected = messages
                 .iter()

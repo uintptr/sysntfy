@@ -78,10 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Save what was typed. If there is something to say about that, the window stays open the first
     /// time.
     func windowShouldClose(_ window: NSWindow) -> Bool {
-        guard let form = settings?.form else { return true }
-        let isExplained = form.serverError != nil
-        form.saveServer()
-        return isExplained || form.serverError == nil
+        settings?.form.saveServers() ?? true
     }
 
     func windowWillClose(_ notification: Notification) {

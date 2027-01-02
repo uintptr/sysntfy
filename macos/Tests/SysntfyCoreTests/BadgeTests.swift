@@ -4,11 +4,13 @@ import Testing
 @testable import SysntfyCore
 
 @Suite(.timeLimit(.minutes(1))) struct BadgeTests {
-    private func payload(message: String? = nil, time: Int = 5, removals: [String: Int] = [:])
-        -> PushPayload
-    {
+    /// - Parameter topic: Hash of the topic
+    private func payload(
+        message: String? = nil, topic: String? = nil, time: Int = 5, removals: [String: Int] = [:]
+    ) -> PushPayload {
         var fields: [String: Any] = ["remove": removals, "time": time]
         fields["message_id"] = message
+        fields["topic"] = topic
         return PushPayload(["ntfy": fields])
     }
 
@@ -63,9 +65,12 @@ import Testing
         try await withDirectory { directory in
             let badge = Badge(directory: directory)
             let session = try Session(directory: directory, isPaused: true)
-            try session.save(configuration(server: "http://127.0.0.1:1"))
+            let settings = try configuration(server: "http://127.0.0.1:1")
+            try session.save(settings)
+            let topic = settings.first.hash(of: Topic(name: "cron"))
             for id in ["read", "tapped", "late", "unread"] {
-                _ = badge.receive(payload(message: id), notificationID: sample(id).notificationID)
+                _ = badge.receive(
+                    payload(message: id, topic: topic), notificationID: sample(id).notificationID)
             }
             for id in ["read", "unread", "silent"] {
                 session.receive(.message(sample(id)))
@@ -80,11 +85,36 @@ import Testing
             session.receive(.caughtUp)
             #expect(badge.receive(from: session) == 2)
             // This one comes after the last sign of life. The connection may be dead since then.
-            #expect(badge.receive(payload(message: "new"), notificationID: "new") == 3)
+            #expect(
+                badge.receive(payload(message: "new", topic: topic), notificationID: "new") == 3)
             #expect(badge.receive(from: session) == 3)
 
             session.markAllRead()
             session.receive(.caughtUp)
+            #expect(badge.receive(from: session) == 0)
+        }
+    }
+
+    @MainActor
+    @Test func lateMessageIsCountedUntilItsOwnServerHasSentEverything() async throws {
+        try await withDirectory { directory in
+            let badge = Badge(directory: directory)
+            let session = try Session(directory: directory, isPaused: true)
+            var settings = try configuration(server: "http://127.0.0.1:1")
+            let other = try settings.add("http://localhost:1")
+            try session.save(settings)
+            for server in settings.servers {
+                let topic = server.hash(of: server.topics[0])
+                _ = badge.receive(payload(message: topic, topic: topic), notificationID: topic)
+            }
+            #expect(badge.receive(from: session) == 2)
+
+            session.receive(.caughtUp, from: other)
+            #expect(badge.receive(from: session) == 1)
+
+            // Its message will never arrive.
+            settings.first.topics = []
+            try session.save(settings)
             #expect(badge.receive(from: session) == 0)
         }
     }

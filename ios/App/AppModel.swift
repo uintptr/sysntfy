@@ -16,7 +16,7 @@ final class AppModel {
     private(set) var isAllowed: Bool?
     /// Why Apple gave no address for this phone, if that failed.
     var pushFailure: String?
-    /// Tells the server about this phone.
+    /// Tells the servers about this phone.
     let registration: PushRegistration
 
     private let directory = URL.applicationSupportDirectory.appending(path: "sysntfy")
@@ -24,8 +24,6 @@ final class AppModel {
     private var deviceToken: Data?
     /// Tells iOS the number on the icon.
     private var badge: Task<Void, Never>?
-    /// What the server was last told.
-    private var registered: (configuration: Configuration, deviceToken: Data)?
 
     init() {
         #if targetEnvironment(simulator)
@@ -109,7 +107,7 @@ final class AppModel {
         update()
     }
 
-    /// Ask for permission if there is a topic, and tell the server about changes.
+    /// Ask for permission if there is a topic, and tell the servers about changes.
     func update() {
         guard isActive, let session else { return }
         if let settings = AppGroup.settings {
@@ -120,28 +118,15 @@ final class AppModel {
             // Apple did not answer yet, or could not. The answer goes to the app delegate.
             UIApplication.shared.registerForRemoteNotifications()
         }
-        var configuration = session.configuration
-        if !configuration.topics.isEmpty {
+        if session.configuration.hasTopics {
             Task {
                 isAllowed = try? await UNUserNotificationCenter.current()
                     .requestAuthorization(options: [.alert, .badge, .sound])
             }
-        } else if !registration.isKnown {
-            // Otherwise, the server has to know that the last topic is gone.
-            return
         }
-        guard let deviceToken else { return }
-        // The server does not know about quiet hours, which only matter on this phone.
-        for index in configuration.topics.indices {
-            configuration.topics[index].quietHours = .off
+        if let deviceToken {
+            registration.update(session.configuration, deviceToken: deviceToken)
         }
-        if let registered, registered == (configuration, deviceToken), !hasFailed { return }
-        registered = (configuration, deviceToken)
-        registration.update(configuration, deviceToken: deviceToken)
-    }
-
-    private var hasFailed: Bool {
-        if case .failed = registration.status { true } else { false }
     }
 
     /// Wait a moment for a message, because its notification can be faster.

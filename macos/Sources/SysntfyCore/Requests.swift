@@ -81,11 +81,11 @@ extension URLRequest {
     /// Asks the server to remove a message from all other devices.
     ///
     /// The server only passes the request on: its own copy stays until it expires.
-    init?(deleting message: Message, using configuration: Configuration) {
-        guard let server = URL(string: configuration.server) else { return nil }
-        self.init(url: server.appending(components: message.topic, message.sequence))
+    init?(deleting message: Message, from server: Server) {
+        guard let url = URL(string: server.address) else { return nil }
+        self.init(url: url.appending(components: message.topic, message.sequence))
         httpMethod = "DELETE"
-        authorize(with: configuration.token)
+        authorize(with: server.token)
     }
 
     private static let session = URLSession.ephemeral(silence: 20, total: 20)

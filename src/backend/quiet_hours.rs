@@ -8,8 +8,10 @@ use jiff::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::config::TopicId;
+
 /// The quiet hours in progress, by topic.
-pub type QuietPeriods = BTreeMap<String, QuietPeriod>;
+pub type QuietPeriods = BTreeMap<TopicId, QuietPeriod>;
 
 /// Parts of the week when new messages from a topic stay hidden, unless they are urgent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +127,7 @@ pub mod tests {
     use jiff::tz::TimeZone;
 
     use super::*;
+    use crate::backend::config::ServerId;
 
     /// Quiet hours that are in use, with the default times and no quiet days.
     pub fn nights() -> QuietHours {
@@ -168,12 +171,16 @@ pub mod tests {
     }
 
     /// A topic with quiet hours in progress, until a time such as "2026-12-25 18:00" if any.
-    pub fn quiet_period(topic: &str, end: Option<&str>) -> (String, QuietPeriod) {
+    pub fn quiet_period(topic: &str, end: Option<&str>) -> (TopicId, QuietPeriod) {
         let period = QuietPeriod {
             start: Timestamp::MIN,
             end: end.map(date),
         };
-        (topic.to_owned(), period)
+        let topic = TopicId {
+            server: ServerId::default(),
+            name: topic.to_owned(),
+        };
+        (topic, period)
     }
 
     #[test]

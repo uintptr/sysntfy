@@ -22,7 +22,7 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_COM
 
 pub use self::{
     actions::ActionStatus,
-    config::{Config, TopicLine},
+    config::{Config, ConfigError, Server, ServerId, TopicLine},
     images::ImageLoader,
     message::{Message, MessageButton},
     quiet_hours::{QuietHours, QuietPeriods},
@@ -30,4 +30,8 @@ pub use self::{
     store::StoredMessage,
 };
 #[cfg(test)]
-pub use self::{config::tests::line, message::tests::sample, quiet_hours::tests::quiet_period};
+pub use self::{
+    config::tests::{config, line, server},
+    message::tests::sample,
+    quiet_hours::tests::quiet_period,
+};

@@ -101,7 +101,7 @@ public enum AnswerError: LocalizedError, Equatable {
     }
 }
 
-extension Configuration {
+extension Server {
     private struct Body: Encodable {
         let choices: [String]
         let text: String
@@ -119,7 +119,7 @@ extension Configuration {
     ) async throws(AnswerError) -> Message {
         let reply: Data
         do {
-            guard let url = URL(string: server) else { throw URLError(.badURL) }
+            guard let url = URL(string: address) else { throw URLError(.badURL) }
             var request = URLRequest(url: url.appending(components: topic, id, "answer"))
             request.httpMethod = "POST"
             request.httpBody = try JSONEncoder().encode(

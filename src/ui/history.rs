@@ -6,8 +6,8 @@ use eframe::egui::{
 };
 
 use crate::backend::{
-    ActionStatus, ConnectionStatus, HISTORY_DAYS, Message, MessageButton, QuietPeriods, Session,
-    StoredMessage,
+    ActionStatus, Config, ConnectionStatus, HISTORY_DAYS, Message, MessageButton, QuietPeriods,
+    Session, StoredMessage,
 };
 
 use super::{
@@ -59,8 +59,9 @@ pub enum HistoryRequest {
 }
 
 /// Explain why there may be messages that are not in the list.
-fn quiet_text(periods: &QuietPeriods) -> Option<String> {
+fn quiet_text(config: &Config, periods: &QuietPeriods) -> Option<String> {
     let (topic, period) = periods.first_key_value()?;
+    let topic = config.label(topic);
     Some(match (periods.len(), &period.end) {
         (1, Some(end)) => format!("{topic} is quiet until {}", end.strftime("%a %H:%M")),
         (1, None) => format!("{topic} is quiet"),
@@ -75,7 +76,7 @@ fn status_text(session: &Session) -> String {
                 0 => "No unread notifications".to_owned(),
                 count => format!("{count} unread"),
             };
-            match quiet_text(session.quiet_periods()) {
+            match quiet_text(session.config(), session.quiet_periods()) {
                 Some(quiet) => format!("{unread} \u{b7} {quiet}"),
                 None => unread,
             }
@@ -172,10 +173,16 @@ fn show_heading(ui: &mut Ui, message: &Message, title: &str) -> bool {
     icon_button(&mut corner, Icon::Trash, "Delete").clicked()
 }
 
-/// The topic, unless it is already the title, and the labels.
-fn details(message: &Message, title: &str) -> String {
+/// The topic, unless the title already says it, and the labels.
+///
+/// # Arguments
+///
+/// * `message` - The message
+/// * `topic` - What to call its topic
+/// * `title` - The title that is shown
+fn details(message: &Message, topic: &str, title: &str) -> String {
     let (_, labels) = message.split_tags();
-    let topic = Some(message.topic.as_str()).filter(|topic| *topic != title);
+    let topic = Some(topic).filter(|topic| *topic != title);
     let parts: Vec<_> = topic.into_iter().chain(labels).collect();
     parts.join(" \u{b7} ")
 }
@@ -232,7 +239,7 @@ fn show_card(
     session: &Session,
     textures: &mut Textures,
 ) -> Option<HistoryRequest> {
-    let StoredMessage { message, read } = stored;
+    let message = &stored.message;
     let mut request = None;
     // The card senses clicks itself; buttons inside it are drawn later and take precedence.
     let card = ui.scope_builder(
@@ -254,7 +261,8 @@ fn show_card(
                             if !message.text.is_empty() {
                                 ui.add(Label::new(regular(&message.text)).wrap());
                             }
-                            let details = details(message, &heading.title);
+                            let topic = session.config().label(&stored.topic());
+                            let details = details(message, &topic, &heading.title);
                             if !details.is_empty() {
                                 ui.add(Label::new(regular(details).small().weak()).truncate());
                             }
@@ -271,7 +279,7 @@ fn show_card(
                 });
         },
     );
-    if request.is_none() && !read && card.response.clicked() {
+    if request.is_none() && !stored.read && card.response.clicked() {
         request = Some(HistoryRequest::MarkRead(message.id.clone()));
     }
     request
@@ -314,7 +322,7 @@ pub fn show(ui: &mut Ui, session: &Session, textures: &mut Textures) -> Option<H
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if session.messages().is_empty() {
-                let text = if *session.status() == ConnectionStatus::NoTopics {
+                let text = if session.status() == ConnectionStatus::NoTopics {
                     "No topics yet. Add one in the settings.".to_owned()
                 } else {
                     format!("New messages show up here, and stay for {HISTORY_DAYS} days.")
@@ -339,12 +347,13 @@ mod tests {
     };
 
     use super::*;
-    use crate::backend::{Paths, quiet_period, sample};
+    use crate::backend::{Paths, ServerId, config, quiet_period, sample};
 
     /// Draw one unread card and click at an offset from its top-right corner.
     fn click_card(offset: Vec2) -> Option<HistoryRequest> {
         let stored = StoredMessage {
             message: sample("a", 1, 3),
+            server: ServerId::default(),
             read: false,
         };
         let paths = Paths {
@@ -387,6 +396,7 @@ mod tests {
         let quiet = |topics: &[(&str, Option<&str>)]| {
             let periods = topics.iter();
             quiet_text(
+                &config(&["https://a.example", "https://b.example"]),
                 &periods
                     .map(|(topic, end)| quiet_period(topic, *end))
                     .collect(),
@@ -405,6 +415,11 @@ mod tests {
             quiet(&[("work", morning), ("cron", None)]).unwrap(),
             "2 quiet topics"
         );
+        // Both servers have this one.
+        assert_eq!(
+            quiet(&[("cron", None)]).unwrap(),
+            "cron (a.example) is quiet"
+        );
     }
 
     #[test]
@@ -412,8 +427,8 @@ mod tests {
         let mut message = sample("a", 1, 3);
         message.tags = ["tada", "nas"].map(str::to_owned).to_vec();
 
-        assert_eq!(details(&message, "Backup"), "cron \u{b7} nas");
-        assert_eq!(details(&message, "cron"), "nas");
+        assert_eq!(details(&message, "cron", "Backup"), "cron \u{b7} nas");
+        assert_eq!(details(&message, "cron", "cron"), "nas");
     }
 
     #[test]

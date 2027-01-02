@@ -170,7 +170,7 @@ impl App {
         let face = Face {
             unread: unread.count,
             urgent: unread.urgent,
-            online: *self.session.status() == ConnectionStatus::Online,
+            online: self.session.status() == ConnectionStatus::Online,
         };
         if let Err(error) = self.dock.show(face) {
             tracing::error!("{error}");

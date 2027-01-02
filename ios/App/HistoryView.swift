@@ -45,9 +45,9 @@ struct HistoryView: View {
         }
         .sheet(isPresented: $showsSettings) { SettingsView(model: model, session: session) }
         .onChange(of: session.configuration, model.update)
-        // If the server could not be told about this phone, it may work now.
-        .onChange(of: session.status) {
-            if session.status == .online { model.update() }
+        // If a server could not be told about this phone, it may work now.
+        .onChange(of: session.statuses) {
+            if session.statuses.values.contains(.online) { model.update() }
         }
     }
 

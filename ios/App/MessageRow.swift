@@ -62,9 +62,10 @@ struct MessageRow: View {
         }
     }
 
-    /// The topic, unless it is already the title, and the labels.
+    /// The topic, unless the title already says it, and the labels.
     private var details: String {
-        let topic = message.heading.title == message.topic ? [] : [message.topic]
+        let label = session.configuration.label(of: stored.topic)
+        let topic = message.heading.title == label ? [] : [label]
         return (topic + message.labels).joined(separator: " · ")
     }
 

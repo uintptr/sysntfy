@@ -5,10 +5,14 @@ import SQLite3
 public struct StoredMessage: Equatable, Sendable, Identifiable {
     /// The message as received.
     public let message: Message
+    /// Identifier of the server that it is from, which may not be in the settings anymore.
+    public let server: Server.ID
     /// Whether the user has read it.
     public let isRead: Bool
 
     public var id: String { message.id }
+    /// The topic that it is from.
+    public var topic: TopicID { TopicID(server: server, name: message.topic) }
 }
 
 /// Summary of the unread messages, for the menu bar icon.
@@ -39,7 +43,8 @@ final class Store {
             time     INTEGER NOT NULL,
             priority INTEGER NOT NULL,
             read     INTEGER NOT NULL DEFAULT 0,
-            body     TEXT    NOT NULL
+            body     TEXT    NOT NULL,
+            server   TEXT    NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS messages_by_time ON messages (time);
         CREATE INDEX IF NOT EXISTS unread_messages ON messages (priority) WHERE read = 0;
@@ -72,6 +77,11 @@ final class Store {
         sqlite3_busy_timeout(connection, Self.busyTimeout)
         guard sqlite3_exec(connection, Self.schema, nil, nil, nil) == SQLITE_OK else {
             throw failure()
+        }
+        // Files from before there could be several servers.
+        let server = "SELECT 1 FROM pragma_table_info('messages') WHERE name = 'server'"
+        if try run(server, row: { $0.integer(0) }).isEmpty {
+            try run("ALTER TABLE messages ADD COLUMN server TEXT NOT NULL DEFAULT ''")
         }
     }
 
@@ -151,23 +161,32 @@ final class Store {
 
     /// Add a message as unread, unless ``markRead(id:at:)`` was faster. A message that is already
     /// stored is left untouched.
-    func insert(_ message: Message) throws {
+    func insert(_ message: Message, from server: Server.ID) throws {
         let body = String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
         try run(
             """
-            INSERT OR IGNORE INTO messages (id, time, priority, body, read)
-            VALUES (?1, ?2, ?3, ?4, EXISTS (SELECT 1 FROM read_early WHERE id = ?1))
+            INSERT OR IGNORE INTO messages (id, time, priority, body, server, read)
+            VALUES (?1, ?2, ?3, ?4, ?5, EXISTS (SELECT 1 FROM read_early WHERE id = ?1))
             """,
-            [.text(message.id), .integer(message.time), .integer(message.priority), .text(body)])
+            [
+                .text(message.id), .integer(message.time), .integer(message.priority), .text(body),
+                .text(server),
+            ])
     }
 
     /// Remember a message without keeping it, as if it had been stored and deleted.
     ///
     /// This way, a message from an ignored topic does not arrive again once the topic is enabled.
-    func discard(_ message: Message) throws {
+    func discard(_ message: Message, from server: Server.ID) throws {
         try run(
-            "INSERT OR IGNORE INTO messages (id, time, priority, read, body) VALUES (?, ?, ?, 1, '')",
-            [.text(message.id), .integer(message.time), .integer(message.priority)])
+            """
+            INSERT OR IGNORE INTO messages (id, time, priority, server, read, body)
+            VALUES (?, ?, ?, ?, 1, '')
+            """,
+            [
+                .text(message.id), .integer(message.time), .integer(message.priority),
+                .text(server),
+            ])
     }
 
     /// Mark one message as read.
@@ -193,12 +212,15 @@ final class Store {
     /// message, which would be an error.
     private static let isVisible = """
         CASE WHEN priority < ? AND body != '' THEN NOT EXISTS (
-            SELECT 1 FROM json_each(?) WHERE key = json_extract(body, '$.topic') AND value <= time
+            SELECT 1 FROM json_each(?)
+            WHERE key = server || '/' || json_extract(body, '$.topic') AND value <= time
         ) ELSE 1 END
         """
 
-    private func values(for quiet: [String: QuietPeriod]) throws -> [Value] {
-        let starts = quiet.mapValues { Int($0.start.timeIntervalSince1970) }
+    private func values(for quiet: [TopicID: QuietPeriod]) throws -> [Value] {
+        let starts: [String: Int] = quiet.reduce(into: [:]) {
+            $0["\($1.key.server)/\($1.key.name)"] = Int($1.value.start.timeIntervalSince1970)
+        }
         let json = String(decoding: try JSONEncoder().encode(starts), as: UTF8.self)
         return [.integer(Message.urgentPriority), .text(json)]
     }
@@ -206,7 +228,7 @@ final class Store {
     /// Mark every message as read, except the ones that quiet hours hide.
     ///
     /// - Returns: The messages that were unread
-    func markAllRead(during quiet: [String: QuietPeriod] = [:]) throws -> [Message] {
+    func markAllRead(during quiet: [TopicID: QuietPeriod] = [:]) throws -> [Message] {
         let decoder = JSONDecoder()
         return try run(
             "UPDATE messages SET read = 1 WHERE read = 0 AND \(Self.isVisible) RETURNING body",
@@ -216,23 +238,28 @@ final class Store {
         }
     }
 
-    /// Condition for a message and its other updates, which have the same topic and sequence.
+    /// Condition for a message and its other updates, with ``values(for:from:)``. They have the
+    /// same topic and sequence.
     ///
     /// As in `isVisible`, `CASE` keeps SQLite away from the empty body of deleted messages.
     private static let isUpdate = """
-        CASE WHEN body != '' THEN
-            json_extract(body, '$.topic') = ? AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
+        CASE WHEN body != '' THEN server = ? AND json_extract(body, '$.topic') = ?
+            AND ifnull(json_extract(body, '$.sequence_id'), id) = ?
         END
         """
+
+    private func values(for message: Message, from server: Server.ID) -> [Value] {
+        [.text(server), .text(message.topic), .text(message.sequence)]
+    }
 
     /// Delete a message and its other updates.
     ///
     /// Their content is erased, but empty rows stay until ``prune(before:)`` removes them. The rows
-    /// stop the server from delivering the messages again, and keep ``latestID()`` right.
-    func delete(_ message: Message) throws {
+    /// stop the server from delivering the messages again, and keep ``latestID(from:)`` right.
+    func delete(_ message: Message, from server: Server.ID) throws {
         try run(
             "UPDATE messages SET read = 1, body = '' WHERE \(Self.isUpdate)",
-            [.text(message.topic), .text(message.sequence)])
+            values(for: message, from: server))
     }
 
     /// Do what the server says about a message, unless that is already done.
@@ -242,29 +269,31 @@ final class Store {
     /// message.
     ///
     /// - Returns: Whether it was new
-    private func once(_ event: Message, _ change: () throws -> Void) throws -> Bool {
+    private func once(
+        _ event: Message, from server: Server.ID, _ change: () throws -> Void
+    ) throws -> Bool {
         let done = try run("SELECT id FROM messages WHERE id = ?", [.text(event.id)]) {
             $0.text(0)
         }
         guard done.isEmpty else { return false }
         try change()
-        try discard(event)
+        try discard(event, from: server)
         return true
     }
 
     /// Delete a message, and its other updates, because the server says so.
     ///
     /// - Returns: Whether that was new
-    func apply(deletion: Message) throws -> Bool {
-        try once(deletion) { try delete(deletion) }
+    func apply(deletion: Message, from server: Server.ID) throws -> Bool {
+        try once(deletion, from: server) { try delete(deletion, from: server) }
     }
 
     /// Mark a message, and its other updates, as read because the server says so.
     ///
     /// - Returns: Whether that was new
-    func apply(reading: Message) throws -> Bool {
-        try once(reading) {
-            let message: [Value] = [.text(reading.topic), .text(reading.sequence)]
+    func apply(reading: Message, from server: Server.ID) throws -> Bool {
+        try once(reading, from: server) {
+            let message = values(for: reading, from: server)
             try run("UPDATE messages SET read = 1 WHERE \(Self.isUpdate)", message)
             // Events arrive in order, and only the last update can be answered.
             let last = try run(
@@ -282,18 +311,19 @@ final class Store {
     ///
     /// This is for the reply to an answer from here, which can be faster or slower than the
     /// connection. So the message may not be here yet, or there is already a newer update, which
-    /// stays unread. And the event is not remembered, because after it, ``latestID()`` would skip
-    /// what the connection has not delivered yet.
+    /// stays unread. And the event is not remembered, because after it, ``latestID(from:)`` would
+    /// skip what the connection has not delivered yet.
     ///
     /// - Parameters:
     ///   - id: Identifier of the message that was answered
     ///   - event: What the server told everyone about it
-    func apply(answerTo id: String, _ event: Message) throws {
+    ///   - server: The server
+    func apply(answerTo id: String, _ event: Message, from server: Server.ID) throws {
         try run(
             """
             UPDATE messages SET read = 1 WHERE \(Self.isUpdate)
             AND sequence <= ifnull((SELECT sequence FROM messages WHERE id = ?), sequence)
-            """, [.text(event.topic), .text(event.sequence), .text(id)])
+            """, values(for: event, from: server) + [.text(id)])
         if let answer = event.answer {
             try save(answer, to: id)
         }
@@ -317,7 +347,7 @@ final class Store {
     }
 
     /// Count the unread messages, except the ones that quiet hours hide.
-    func unread(during quiet: [String: QuietPeriod] = [:]) throws -> Unread {
+    func unread(during quiet: [TopicID: QuietPeriod] = [:]) throws -> Unread {
         let summary = try run(
             """
             SELECT COUNT(*), COALESCE(MAX(priority), 0) FROM messages
@@ -361,23 +391,26 @@ final class Store {
     }
 
     /// Load the newest messages, newest first, except the ones that quiet hours hide.
-    func recent(limit: Int, during quiet: [String: QuietPeriod] = [:]) throws -> [StoredMessage] {
+    func recent(limit: Int, during quiet: [TopicID: QuietPeriod] = [:]) throws -> [StoredMessage] {
         let decoder = JSONDecoder()
         return try run(
             """
-            SELECT body, read FROM messages WHERE body != '' AND \(Self.isVisible)
+            SELECT body, server, read FROM messages WHERE body != '' AND \(Self.isVisible)
             ORDER BY time DESC, sequence DESC LIMIT ?
             """, values(for: quiet) + [.integer(limit)]
         ) {
             StoredMessage(
                 message: try decoder.decode(Message.self, from: $0.data(0)),
-                isRead: $0.integer(1) != 0)
+                server: $0.text(1), isRead: $0.integer(2) != 0)
         }
     }
 
-    /// Identifier of the last message received, used to resume the stream.
-    func latestID() throws -> String? {
-        try run("SELECT id FROM messages ORDER BY sequence DESC LIMIT 1") { $0.text(0) }.first
+    /// Identifier of the last message received from a server, used to resume the stream.
+    func latestID(from server: Server.ID) throws -> String? {
+        try run(
+            "SELECT id FROM messages WHERE server = ? ORDER BY sequence DESC LIMIT 1",
+            [.text(server)]
+        ) { $0.text(0) }.first
     }
 
     /// Delete everything from before a time, in seconds since 1970.

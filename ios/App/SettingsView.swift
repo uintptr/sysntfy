@@ -4,9 +4,15 @@ import SysntfyViews
 
 /// The settings. Every change is saved and used right away.
 struct SettingsView: View {
-    private enum Field {
-        case server
-        case token
+    private enum Field: Hashable {
+        case address(Server.ID)
+        case token(Server.ID)
+
+        var server: Server.ID {
+            switch self {
+            case .address(let id), .token(let id): id
+            }
+        }
     }
 
     let model: AppModel
@@ -26,8 +32,13 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                server
-                topics
+                ForEach(form.servers) { server in
+                    self.server(server)
+                    topics(of: server)
+                }
+                Section {
+                    Button("Add Server") { focus = .address(form.addServer()) }
+                }
                 notifications
                 Section {
                     LabeledContent("Version", value: "\(AppVersion.current)")
@@ -37,7 +48,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if form.serverError != nil || form.topicError != nil {
+                if form.hasError {
                     // Everything else is already saved, so this only drops what was refused.
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") { dismiss() }
@@ -50,62 +61,70 @@ struct SettingsView: View {
                 }
             }
         }
-        // Leaving both fields is enough to save them. Only together, because a new token may be for
-        // the address that is typed next, and must not be sent to the old one.
-        .onChange(of: focus) {
-            if focus == nil { form.saveServer() }
+        // Leaving both fields of a server is enough to save them. Only together, because a new token
+        // may be for the address that is typed next, and must not be sent to the old one.
+        .onChange(of: focus) { old, new in
+            if let old, old.server != new?.server { form.saveServer(old.server) }
         }
         // Swiping this screen away would not show why something was refused.
         .interactiveDismissDisabled()
     }
 
-    private var server: some View {
-        Section("Server") {
-            TextField("Address", text: $form.server, prompt: Text(verbatim: "https://ntfy.sh"))
+    private func server(_ server: ServerForm) -> some View {
+        // Lets text fields change the form.
+        @Bindable var server = server
+        return Section(form.titles(of: server).server) {
+            TextField("Address", text: $server.address, prompt: Text(verbatim: "https://ntfy.sh"))
                 .keyboardType(.URL)
                 .plainText()
-                .focused($focus, equals: .server)
-                .onSubmit(form.saveServer)
-            SecureField("Access token (optional)", text: $form.token)
-                .focused($focus, equals: .token)
+                .focused($focus, equals: .address(server.id))
+                .onSubmit(server.saveServer)
+            SecureField("Access token (optional)", text: $server.token)
+                .focused($focus, equals: .token(server.id))
                 // Not saved yet, because the address may have to change first.
-                .onSubmit { focus = .server }
-            message(form.serverError)
-            if case .offline(let reason) = session.status {
+                .onSubmit { focus = .address(server.id) }
+            message(server.serverError)
+            if case .offline(let reason) = session.statuses[server.id] {
                 message(
                     """
                     Cannot connect. \(reason) If the server is in your home network, also check \
                     “Local Network” in the settings of iOS.
                     """)
             }
+            if form.canRemove(server) {
+                RemoveServerButton(form: form, server: server)
+            }
         }
     }
 
-    private var topics: some View {
-        Section {
-            ForEach(form.topics) { topic in
+    private func topics(of server: ServerForm) -> some View {
+        @Bindable var server = server
+        return Section {
+            ForEach(server.topics) { row in
                 NavigationLink {
                     TopicView(
-                        topic: Binding(get: { topic }, set: form.update),
-                        remove: { form.remove(topic) })
+                        topic: Binding(get: { row.topic }, set: server.update),
+                        remove: { server.remove(row.topic) })
                 } label: {
-                    label(of: topic)
+                    label(of: row.topic)
                 }
                 .swipeActions {
-                    Button("Remove", role: .destructive) { form.remove(topic) }
+                    Button("Remove", role: .destructive) { server.remove(row.topic) }
                 }
             }
             HStack {
-                TextField("Add a topic", text: $form.newTopic)
+                TextField("Add a topic", text: $server.newTopic)
                     .plainText()
-                    .onSubmit(form.addTopic)
-                Button("Add", action: form.addTopic).disabled(form.newTopic.isEmpty)
+                    .onSubmit(server.addTopic)
+                Button("Add", action: server.addTopic).disabled(server.newTopic.isEmpty)
             }
-            message(form.topicError)
+            message(server.topicError)
         } header: {
-            Text("Topics")
+            Text(form.titles(of: server).topics)
         } footer: {
-            Text("Tap a topic to set quiet hours, or to turn it off for now.")
+            if server.id == form.servers.last?.id {
+                Text("Tap a topic to set quiet hours, or to turn it off for now.")
+            }
         }
     }
 
@@ -138,15 +157,33 @@ struct SettingsView: View {
                 message("Apple does not know this iPhone. \(failure)")
                 Button("Try Again", action: model.update)
             } else {
-                switch model.registration.status {
-                case .unknown: LabeledContent("Status", value: "Not set up")
-                case .registering: LabeledContent("Status", value: "Setting up…")
-                case .registered: LabeledContent("Status", value: "On")
-                case .failed(let reason):
-                    message(reason)
-                    Button("Try Again", action: model.update)
+                let servers = session.configuration.servers
+                ForEach(servers) { server in
+                    status(of: server, label: servers.count > 1 ? server.name : "Status")
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func status(of server: Server, label: String) -> some View {
+        switch model.registration.status(of: server.id) {
+        case .unknown: LabeledContent(label, value: "Not set up")
+        case .registering: LabeledContent(label, value: "Setting up…")
+        case .registered: LabeledContent(label, value: "On")
+        case .unsupported:
+            LabeledContent(label, value: "Only in the app")
+            Text(
+                """
+                This server is not set up to send notifications to iPhones. Its messages show up \
+                when you open sysntfy.
+                """
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        case .failed(let reason):
+            LabeledContent(label, value: "Failed")
+            message(reason)
+            Button("Try Again", action: model.update)
         }
     }
 

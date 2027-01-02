@@ -1,16 +1,17 @@
 //! User configuration: loading, validating, and saving `config.toml`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::{self, Write},
     path::Path,
 };
 
-use jiff::ZonedDateTime;
+use jiff::{Timestamp, ZonedDateTime};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize, Serializer};
 use thiserror::Error;
+use toml::Table;
 
 use super::quiet_hours::{QuietHours, QuietPeriods};
 
@@ -32,6 +33,9 @@ pub enum ConfigError {
     /// The server address is not an HTTP(S) URL.
     #[error("the server must start with http:// or https://")]
     InvalidServer,
+    /// The same address is there twice.
+    #[error("the server {0} is there twice")]
+    DuplicateServer(String),
     /// A topic name contains characters ntfy does not allow.
     #[error("invalid topic \"{0}\": use up to 64 letters, digits, '-' or '_'")]
     InvalidTopic(String),
@@ -58,6 +62,42 @@ impl Serialize for Token {
     }
 }
 
+/// Identifies a server, also after its address has changed.
+///
+/// It is empty for the server from before there could be several. The messages in the history that
+/// do not say where they are from belong to it.
+// "transparent" saves it like the text in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ServerId(String);
+
+impl ServerId {
+    /// Identify a new server. Nobody can add two of them in the same nanosecond.
+    pub fn unique() -> Self {
+        Self(Timestamp::now().as_nanosecond().to_string())
+    }
+
+    /// The identifier as it is saved.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for ServerId {
+    fn from(id: String) -> Self {
+        Self(id)
+    }
+}
+
+/// A topic on one of the servers.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TopicId {
+    /// The server.
+    pub server: ServerId,
+    /// Name on the server.
+    pub name: String,
+}
+
 /// A line of the topic list in the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicLine {
@@ -69,12 +109,16 @@ pub struct TopicLine {
     pub quiet_hours: QuietHours,
 }
 
-/// Connection settings for one ntfy server.
+/// An ntfy server, and what to get from it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Config {
+pub struct Server {
+    /// Stays the same when the address changes. The history has it for each message.
+    pub id: ServerId,
     /// Base URL of the server, without a trailing slash.
-    pub server: String,
+    // Before there could be several servers, this had another name.
+    #[serde(alias = "server")]
+    pub address: String,
     /// Topics to subscribe to.
     pub topics: Vec<String>,
     /// Topics among `topics` whose messages are discarded for now.
@@ -88,10 +132,11 @@ pub struct Config {
     pub quiet_hours: BTreeMap<String, QuietHours>,
 }
 
-impl Default for Config {
+impl Default for Server {
     fn default() -> Self {
         Self {
-            server: "https://ntfy.sh".to_owned(),
+            id: ServerId::default(),
+            address: "https://ntfy.sh".to_owned(),
             topics: Vec::new(),
             ignored: Vec::new(),
             token: None,
@@ -119,12 +164,13 @@ fn private_file_options() -> OpenOptions {
     options
 }
 
-impl Config {
-    /// Build a validated configuration from text typed by the user.
+impl Server {
+    /// Build a validated server from text typed by the user.
     ///
     /// # Arguments
     ///
-    /// * `server` - Server URL; surrounding spaces and trailing slashes are removed
+    /// * `id` - Identifier of the server
+    /// * `address` - Server URL; surrounding spaces and trailing slashes are removed
     /// * `topics` - Topic names; blank lines and duplicates are dropped, and a line may hold
     ///   several names separated by commas or whitespace
     /// * `token` - Access token; blank means no token
@@ -132,14 +178,19 @@ impl Config {
     /// # Errors
     ///
     /// Returns `ConfigError::InvalidServer` or `ConfigError::InvalidTopic` on bad input.
-    pub fn from_input<S>(server: S, topics: &[TopicLine], token: S) -> Result<Self, ConfigError>
+    pub fn from_input<S>(
+        id: ServerId,
+        address: S,
+        topics: &[TopicLine],
+        token: S,
+    ) -> Result<Self, ConfigError>
     where
         S: AsRef<str>,
     {
-        let server = server.as_ref().trim().trim_end_matches('/');
-        let host = server
+        let address = address.as_ref().trim().trim_end_matches('/');
+        let host = address
             .strip_prefix("https://")
-            .or_else(|| server.strip_prefix("http://"))
+            .or_else(|| address.strip_prefix("http://"))
             .unwrap_or_default();
         if host.is_empty() || host.contains(char::is_whitespace) {
             return Err(ConfigError::InvalidServer);
@@ -172,12 +223,20 @@ impl Config {
 
         let token = token.as_ref().trim();
         Ok(Self {
-            server: server.to_owned(),
+            id,
+            address: address.to_owned(),
             topics: unique_topics,
             ignored,
             token: (!token.is_empty()).then(|| Token(SecretString::from(token))),
             quiet_hours,
         })
+    }
+
+    /// The address without `https://`, to tell the servers apart.
+    pub fn name(&self) -> &str {
+        self.address
+            .split_once("://")
+            .map_or(self.address.as_str(), |(_, name)| name)
     }
 
     /// Value of the `Authorization` header, if there is a token.
@@ -196,14 +255,6 @@ impl Config {
         self.ignored.iter().any(|ignored| ignored == topic)
     }
 
-    /// The quiet hours in progress at a time, by topic.
-    pub fn quiet_periods(&self, now: &ZonedDateTime) -> QuietPeriods {
-        self.quiet_hours
-            .iter()
-            .filter_map(|(topic, hours)| Some((topic.clone(), hours.period(now)?)))
-            .collect()
-    }
-
     /// The topics as lines to edit in the settings.
     pub fn topic_lines(&self) -> Vec<TopicLine> {
         self.topics
@@ -214,6 +265,84 @@ impl Config {
                 quiet_hours: self.quiet_hours.get(topic).cloned().unwrap_or_default(),
             })
             .collect()
+    }
+}
+
+/// The settings: the servers, and everything about them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    /// The servers, in the order in which they were added.
+    pub servers: Vec<Server>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            servers: vec![Server::default()],
+        }
+    }
+}
+
+impl Config {
+    /// Build a configuration from servers that are already validated.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ConfigError::DuplicateServer` if two of them have the same address.
+    pub fn new(servers: Vec<Server>) -> Result<Self, ConfigError> {
+        let mut known = BTreeSet::new();
+        for server in &servers {
+            if !known.insert(server.address.as_str()) {
+                return Err(ConfigError::DuplicateServer(server.address.clone()));
+            }
+        }
+        Ok(Self { servers })
+    }
+
+    /// Find a server.
+    pub fn server(&self, id: &ServerId) -> Option<&Server> {
+        self.servers.iter().find(|server| server.id == *id)
+    }
+
+    /// The quiet hours in progress at a time, by topic.
+    pub fn quiet_periods(&self, now: &ZonedDateTime) -> QuietPeriods {
+        let topics = self.servers.iter().flat_map(|server| {
+            let topics = server.quiet_hours.iter();
+            topics.map(|(name, hours)| (&server.id, name, hours))
+        });
+        topics
+            .filter_map(|(server, name, hours)| {
+                let topic = TopicId {
+                    server: server.clone(),
+                    name: name.clone(),
+                };
+                Some((topic, hours.period(now)?))
+            })
+            .collect()
+    }
+
+    /// What to call a topic: its name, and the one of its server if others have such a topic too.
+    pub fn label(&self, topic: &TopicId) -> String {
+        let is_elsewhere = self
+            .servers
+            .iter()
+            .any(|server| server.id != topic.server && server.topics.contains(&topic.name));
+        match self.server(&topic.server) {
+            Some(server) if is_elsewhere => format!("{} ({})", topic.name, server.name()),
+            Some(_) | None => topic.name.clone(),
+        }
+    }
+
+    /// Read the text of a file, which can be from before there could be several servers.
+    fn parse(text: &str) -> Result<Self, ConfigError> {
+        let table: Table = text.parse()?;
+        Ok(if table.contains_key("servers") {
+            table.try_into()?
+        } else {
+            Self {
+                servers: vec![table.try_into()?],
+            }
+        })
     }
 
     /// Load the configuration, or return the default if the file does not exist.
@@ -226,7 +355,7 @@ impl Config {
         P: AsRef<Path>,
     {
         match fs::read_to_string(path) {
-            Ok(text) => Ok(toml::from_str(&text)?),
+            Ok(text) => Self::parse(&text),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }
@@ -277,31 +406,49 @@ pub mod tests {
         }
     }
 
+    /// Build the first server for tests.
+    pub fn server(address: &str, topics: &[TopicLine], token: &str) -> Server {
+        Server::from_input(ServerId::default(), address, topics, token).unwrap()
+    }
+
+    /// Build a configuration with a server for each address, which all have the topic "cron".
+    ///
+    /// The identifier of the first one is empty, and the others have their address.
+    pub fn config(addresses: &[&str]) -> Config {
+        let servers = addresses.iter().enumerate().map(|(index, address)| Server {
+            id: ServerId(if index == 0 { "" } else { address }.to_owned()),
+            ..server(address, &[line("cron")], "")
+        });
+        Config::new(servers.collect()).unwrap()
+    }
+
     #[test]
     fn normalizes_user_input() {
-        let config = Config::from_input(
+        let server = server(
             " https://ntfy.example/ ",
             &[line("cron, builds cron"), line(" "), line("cron")],
             " ",
-        )
-        .unwrap();
+        );
 
-        assert_eq!(config.server, "https://ntfy.example");
-        assert_eq!(config.topics, ["cron", "builds"]);
-        assert!(config.token.is_none());
+        assert_eq!(server.address, "https://ntfy.example");
+        assert_eq!(server.topics, ["cron", "builds"]);
+        assert!(server.token.is_none());
     }
 
     #[test]
     fn rejects_bad_servers_and_topics() {
-        for server in ["", "ntfy.sh", "ftp://ntfy.sh", "https://", "https://a b"] {
-            let result = Config::from_input(server, &[line("cron")], "");
+        let from_input = |address, topic| {
+            Server::from_input(ServerId::default(), address, &[line(topic)], "").map(|_| ())
+        };
+        for address in ["", "ntfy.sh", "ftp://ntfy.sh", "https://", "https://a b"] {
+            let result = from_input(address, "cron");
             assert!(
                 matches!(result, Err(ConfigError::InvalidServer)),
-                "{server}"
+                "{address}"
             );
         }
         for topic in ["a/b", "caf\u{e9}", &"x".repeat(65)] {
-            let result = Config::from_input("https://ntfy.sh", &[line(topic)], "");
+            let result = from_input("https://ntfy.sh", topic);
             assert!(
                 matches!(result, Err(ConfigError::InvalidTopic(_))),
                 "{topic}"
@@ -310,10 +457,19 @@ pub mod tests {
     }
 
     #[test]
-    fn debug_output_hides_the_token() {
-        let config = Config::from_input("https://ntfy.sh", &[line("cron")], "tk_secret").unwrap();
+    fn rejects_the_same_server_twice() {
+        let servers = vec![server("https://a.example", &[], ""); 2];
 
-        assert!(!format!("{config:?}").contains("tk_secret"));
+        let result = Config::new(servers);
+
+        assert!(matches!(result, Err(ConfigError::DuplicateServer(_))));
+    }
+
+    #[test]
+    fn debug_output_hides_the_token() {
+        let server = server("https://ntfy.sh", &[line("cron")], "tk_secret");
+
+        assert!(!format!("{server:?}").contains("tk_secret"));
     }
 
     #[test]
@@ -326,23 +482,77 @@ pub mod tests {
                 ..line("b")
             },
         ];
-        let config = Config::from_input("https://ntfy.sh", &topics, "tk_secret").unwrap();
+        let first = server("https://ntfy.sh", &topics, "tk_secret");
+        let other = Server {
+            id: ServerId::unique(),
+            ..server("https://ntfy.example", &topics, "")
+        };
+        let config = Config::new(vec![first, other]).unwrap();
 
-        let restored: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        let restored = Config::parse(&toml::to_string_pretty(&config).unwrap()).unwrap();
 
-        assert_eq!(restored.server, config.server);
-        assert_eq!(restored.topics, ["a", "b"]);
-        assert_eq!(restored.topic_lines(), topics);
-        assert!(!restored.ignores("a"));
-        assert!(restored.ignores("b"));
-        assert_eq!(restored.token.unwrap().expose(), "tk_secret");
+        for (restored, server) in restored.servers.iter().zip(&config.servers) {
+            assert_eq!(restored.id, server.id);
+            assert_eq!(restored.address, server.address);
+            assert_eq!(restored.topics, ["a", "b"]);
+            assert_eq!(restored.topic_lines(), topics);
+            assert!(!restored.ignores("a"));
+            assert!(restored.ignores("b"));
+            assert_eq!(restored.authorization(), server.authorization());
+        }
+        assert_eq!(restored.servers.len(), 2);
+    }
+
+    #[test]
+    fn files_from_before_there_were_several_servers_still_load() {
+        let old = "
+            server = \"https://ntfy.example\"
+            topics = [\"cron\", \"builds\"]
+            ignored = [\"builds\"]
+            token = \"tk_secret\"
+            [quiet_hours.cron]
+            enabled = true
+        ";
+
+        let config = Config::parse(old).unwrap();
+
+        let [server] = config.servers.as_slice() else {
+            panic!("expected one server");
+        };
+        // The messages in the history belong to it.
+        assert_eq!(server.id, ServerId::default());
+        assert_eq!(server.address, "https://ntfy.example");
+        assert_eq!(server.topics, ["cron", "builds"]);
+        assert!(server.ignores("builds") && !server.ignores("cron"));
+        assert!(server.quiet_hours.get("cron").unwrap().enabled);
+        assert_eq!(server.authorization().unwrap(), "Bearer tk_secret");
     }
 
     #[test]
     fn files_from_before_ignored_topics_and_quiet_hours_still_load() {
-        let config: Config = toml::from_str("topics = [\"cron\"]").unwrap();
+        let config = Config::parse("topics = [\"cron\"]").unwrap();
 
-        assert_eq!(config.topic_lines(), [line("cron")]);
+        let server = config.servers.first().unwrap();
+        assert_eq!(server.address, "https://ntfy.sh");
+        assert_eq!(server.topic_lines(), [line("cron")]);
+    }
+
+    #[test]
+    fn topics_are_told_apart_by_their_server_only_if_needed() {
+        let mut config = config(&["https://a.example:8080/x", "https://b.example"]);
+        let first = config.servers.first_mut().unwrap();
+        first.topics.push("mail".to_owned());
+        let label = |server: &str, name: &str| {
+            config.label(&TopicId {
+                server: ServerId(server.to_owned()),
+                name: name.to_owned(),
+            })
+        };
+
+        assert_eq!(label("", "cron"), "cron (a.example:8080/x)");
+        assert_eq!(label("https://b.example", "cron"), "cron (b.example)");
+        assert_eq!(label("", "mail"), "mail");
+        assert_eq!(label("gone", "cron"), "cron");
     }
 
     #[cfg(unix)]
@@ -352,14 +562,17 @@ pub mod tests {
         let directory = std::env::temp_dir().join(format!("sysntfy-config-{}", std::process::id()));
         let path = directory.join("config.toml");
 
-        assert_eq!(Config::load(&path).unwrap().topics, Vec::<String>::new());
-        let config = Config::from_input("https://ntfy.sh", &[line("cron")], "tk_secret").unwrap();
+        let default = Config::load(&path).unwrap();
+        let topics: Vec<_> = default.servers.iter().map(|it| it.topics.len()).collect();
+        assert_eq!(topics, [0]);
+        let config = config(&["https://ntfy.sh"]);
         config.save(&path).unwrap();
         config.save(&path).unwrap();
 
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert_eq!(Config::load(&path).unwrap().topics, ["cron"]);
+        let restored = Config::load(&path).unwrap();
+        assert_eq!(restored.servers.first().unwrap().topics, ["cron"]);
         fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -10,7 +10,7 @@ private let accepted = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 
 
 private func stream(_ server: String) throws -> MessageStream {
     var stream = MessageStream(
-        try configuration(server: server, topics: "cron builds", token: "tk_test"))
+        try SysntfyCoreTests.server(server, topics: "cron builds", token: "tk_test"))
     stream.firstRetry = .milliseconds(10)
     return stream
 }
@@ -90,12 +90,12 @@ private func stream(_ server: String) throws -> MessageStream {
 
     @Test func deletionUsesTheTokenAndTheSharedIdentifierOfUpdates() async throws {
         let server = try await LocalServer(reply: accepted)
-        let configuration = try configuration(server: server.address, token: "tk_test")
+        let settings = try SysntfyCoreTests.server(server.address, token: "tk_test")
         var update = sample("m2")
         update.sequenceID = "backup"
 
         for message in [sample("m1"), update] {
-            try await #require(URLRequest(deleting: message, using: configuration)).send()
+            try await #require(URLRequest(deleting: message, from: settings)).send()
         }
 
         let requests = try await server.requests.first(2)

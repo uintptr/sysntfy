@@ -9,9 +9,8 @@ use jiff::ZonedDateTime;
 use super::{
     actions::{ActionRunner, ActionStatus, RequestButton},
     clock,
-    config::Config,
+    config::{Config, Server, ServerId},
     images::ImageLoader,
-    message::Message,
     quiet_hours::QuietPeriods,
     store::{Store, StoredMessage, Unread},
     stream::{self, StreamEvent},
@@ -30,7 +29,7 @@ pub struct Paths {
     pub database: PathBuf,
 }
 
-/// State of the connection to the server.
+/// State of the connection to a server, or to all of them.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionStatus {
     /// Nothing to connect to yet.
@@ -43,6 +42,13 @@ pub enum ConnectionStatus {
     Offline(String),
 }
 
+/// A subscription to the topics of one server.
+struct Connection {
+    server: ServerId,
+    events: Receiver<StreamEvent>,
+    status: ConnectionStatus,
+}
+
 /// Receives, stores, and answers messages.
 ///
 /// The slow work happens on background threads. They call the `wake` function given to
@@ -53,8 +59,7 @@ pub struct Session {
     wake: Arc<dyn Fn() + Send + Sync>,
     config: Config,
     store: Store,
-    stream: Option<Receiver<StreamEvent>>,
-    status: ConnectionStatus,
+    connections: Vec<Connection>,
     unread: Unread,
     messages: Vec<StoredMessage>,
     /// How many messages to load: none while the history is not on screen.
@@ -78,7 +83,7 @@ fn open_store(paths: &Paths) -> Result<Store> {
 }
 
 impl Session {
-    /// Load the configuration and the history, and connect to the server.
+    /// Load the configuration and the history, and connect to the servers.
     ///
     /// # Arguments
     ///
@@ -100,8 +105,7 @@ impl Session {
             wake: Arc::new(wake),
             config,
             store,
-            stream: None,
-            status: ConnectionStatus::NoTopics,
+            connections: Vec::new(),
             unread: Unread::default(),
             messages: Vec::new(),
             limit: 0,
@@ -120,23 +124,28 @@ impl Session {
         move || wake()
     }
 
-    /// Replace the subscription. Dropping the old receiver ends the old thread.
+    fn connect(&self, server: &Server) -> Result<Connection> {
+        let since = self.store.latest_id(&server.id)?;
+        Ok(Connection {
+            server: server.id.clone(),
+            events: stream::subscribe(server.clone(), since, self.waker())?,
+            status: ConnectionStatus::Connecting,
+        })
+    }
+
+    /// Replace the subscriptions. Dropping an old receiver ends its thread.
     fn subscribe(&mut self) -> Result<()> {
-        if self.config.topics.is_empty() {
-            self.stream = None;
-            self.status = ConnectionStatus::NoTopics;
-            return Ok(());
-        }
-        let since = self.store.latest_id()?;
-        let events = stream::subscribe(self.config.clone(), since, self.waker())?;
-        self.stream = Some(events);
-        self.status = ConnectionStatus::Connecting;
+        let servers = self.config.servers.iter();
+        self.connections = servers
+            .filter(|server| !server.topics.is_empty())
+            .map(|server| self.connect(server))
+            .collect::<Result<_>>()?;
         Ok(())
     }
 
     /// Drop expired messages, then bring the unread count and the loaded messages up to date.
     ///
-    /// The connection reports something every minute or two, even if it is only a failure. So
+    /// Each connection reports something every minute or two, even if it is only a failure. So
     /// hidden messages show up soon after the quiet hours, without a timer.
     fn refresh(&mut self) {
         let now = (self.now)();
@@ -154,35 +163,38 @@ impl Session {
         }
     }
 
-    fn loaded(&self, id: &str) -> Option<&Message> {
-        self.messages
-            .iter()
-            .map(|stored| &stored.message)
-            .find(|message| message.id == id)
+    fn loaded(&self, id: &str) -> Option<&StoredMessage> {
+        self.messages.iter().find(|stored| stored.message.id == id)
     }
 
     /// Collect what the background threads have done. Call it after every wake-up.
     pub fn poll(&mut self) {
         self.actions.poll();
-        let Some(stream) = &self.stream else { return };
         let mut changed = false;
-        for event in stream.try_iter() {
-            changed = true;
-            match event {
-                StreamEvent::Online => self.status = ConnectionStatus::Online,
-                StreamEvent::Offline(reason) => self.status = ConnectionStatus::Offline(reason),
-                StreamEvent::Message(message) => {
-                    logged(if self.config.ignores(&message.topic) {
-                        self.store.discard(&message)
-                    } else {
-                        self.store.insert(&message)
-                    });
-                }
-                StreamEvent::Deletion(deletion) => {
-                    logged(self.store.apply_deletion(&deletion));
-                }
-                StreamEvent::Reading(reading) => {
-                    logged(self.store.apply_reading(&reading));
+        for connection in &mut self.connections {
+            let server = &connection.server;
+            for event in connection.events.try_iter() {
+                changed = true;
+                match event {
+                    StreamEvent::Online => connection.status = ConnectionStatus::Online,
+                    StreamEvent::Offline(reason) => {
+                        connection.status = ConnectionStatus::Offline(reason);
+                    }
+                    StreamEvent::Message(message) => {
+                        let settings = self.config.server(server);
+                        let is_ignored = settings.is_some_and(|it| it.ignores(&message.topic));
+                        logged(if is_ignored {
+                            self.store.discard(server, &message)
+                        } else {
+                            self.store.insert(server, &message)
+                        });
+                    }
+                    StreamEvent::Deletion(deletion) => {
+                        logged(self.store.apply_deletion(server, &deletion));
+                    }
+                    StreamEvent::Reading(reading) => {
+                        logged(self.store.apply_reading(server, &reading));
+                    }
                 }
             }
         }
@@ -209,9 +221,29 @@ impl Session {
         self.subscribe()
     }
 
-    /// State of the connection to the server.
-    pub fn status(&self) -> &ConnectionStatus {
-        &self.status
+    /// State of the connection to the server, or the worst one if there are several. If that is a
+    /// failure, its reason then starts with the name of the server.
+    pub fn status(&self) -> ConnectionStatus {
+        let mut status = ConnectionStatus::NoTopics;
+        for connection in &self.connections {
+            match &connection.status {
+                ConnectionStatus::Offline(reason) => {
+                    let server = self.config.server(&connection.server);
+                    return ConnectionStatus::Offline(match server {
+                        Some(server) if self.connections.len() > 1 => {
+                            format!("{}: {reason}", server.name())
+                        }
+                        Some(_) | None => reason.clone(),
+                    });
+                }
+                ConnectionStatus::Connecting => status = ConnectionStatus::Connecting,
+                ConnectionStatus::Online if status == ConnectionStatus::NoTopics => {
+                    status = ConnectionStatus::Online;
+                }
+                ConnectionStatus::Online | ConnectionStatus::NoTopics => {}
+            }
+        }
+        status
     }
 
     /// Summary of the unread messages, including ones that are not loaded.
@@ -272,17 +304,24 @@ impl Session {
 
     /// Delete a loaded message here at once, and on the user's other devices in the background.
     ///
-    /// This includes the other updates of the message, because the server deletes them together.
+    /// This includes the other updates of the message, because the server deletes them together. If
+    /// the server is not in the settings anymore, the message is only deleted here.
     pub fn delete<S>(&mut self, id: S)
     where
         S: AsRef<str>,
     {
-        let Some(message) = self.loaded(id.as_ref()).cloned() else {
+        let Some(StoredMessage {
+            message, server, ..
+        }) = self.loaded(id.as_ref()).cloned()
+        else {
             return;
         };
         let wake = self.waker();
-        self.actions.delete(&self.config, &message, wake);
-        logged(self.store.delete(&message));
+        self.actions.forget_deletions();
+        if let Some(server) = self.config.server(&server) {
+            self.actions.delete(server, &message, wake);
+        }
+        logged(self.store.delete(&server, &message));
         self.refresh();
     }
 
@@ -306,7 +345,9 @@ impl Session {
         S: AsRef<str>,
     {
         let id = id.as_ref();
-        let request = self.loaded(id).and_then(|message| message.request(index));
+        let request = self
+            .loaded(id)
+            .and_then(|stored| stored.message.request(index));
         if let Some(request) = request.cloned() {
             let key = (id.to_owned(), RequestButton::Answer(index));
             let wake = self.waker();
@@ -351,8 +392,11 @@ mod tests {
 
     use super::*;
     use crate::backend::{
-        config::{TopicLine, tests::line},
-        message::{Action, HttpAction, tests::sample},
+        config::{
+            TopicLine,
+            tests::{config, line, server},
+        },
+        message::{Action, HttpAction, Message, tests::sample},
         quiet_hours::{QuietHours, tests::nights},
     };
 
@@ -376,14 +420,27 @@ mod tests {
         (Session::open(paths, wake).unwrap(), wakes)
     }
 
-    /// Hand events to a session, as if they came from the server.
-    fn receive<const N: usize>(session: &mut Session, events: [StreamEvent; N]) {
+    /// A connection that only reports some events, and that is never lost.
+    fn connection<const N: usize>(server: ServerId, events: [StreamEvent; N]) -> Connection {
         let (sender, receiver) = mpsc::channel();
         for event in events {
             sender.send(event).unwrap();
         }
-        session.stream = Some(receiver);
+        Connection {
+            server,
+            events: receiver,
+            status: ConnectionStatus::Connecting,
+        }
+    }
+
+    /// Hand events to a session, as if they came from its first server.
+    fn receive<const N: usize>(session: &mut Session, events: [StreamEvent; N]) {
+        session.connections = vec![connection(ServerId::default(), events)];
         session.poll();
+    }
+
+    fn first_server(session: &mut Session) -> &mut Server {
+        session.config.servers.first_mut().unwrap()
     }
 
     fn message(id: &str) -> StreamEvent {
@@ -406,7 +463,7 @@ mod tests {
         let (mut session, _wakes) = session();
 
         receive(&mut session, [StreamEvent::Online, message("a")]);
-        assert_eq!(session.status(), &ConnectionStatus::Online);
+        assert_eq!(session.status(), ConnectionStatus::Online);
         assert_eq!(session.unread().count, 1);
         assert_eq!(session.messages(), []);
 
@@ -426,7 +483,7 @@ mod tests {
     #[test]
     fn ignored_and_expired_messages_are_dropped() {
         let (mut session, _wakes) = session();
-        session.config.ignored = vec!["noisy".to_owned()];
+        first_server(&mut session).ignored = vec!["noisy".to_owned()];
         session.load_history();
         let noisy = Message {
             topic: "noisy".to_owned(),
@@ -451,7 +508,7 @@ mod tests {
             quiet_hours: nights(),
             ..line("work")
         };
-        session.config = Config::from_input(dead_server(), &[work], String::new()).unwrap();
+        session.config = Config::new(vec![server(&dead_server(), &[work], "")]).unwrap();
         session.now = || morning(8, 59);
         session.load_history();
         let time = morning(8, 59).timestamp().as_second();
@@ -466,7 +523,7 @@ mod tests {
             events.map(|message| StreamEvent::Message(Box::new(message))),
         );
         session.mark_all_read();
-        let period = session.quiet_periods().get("work").unwrap();
+        let period = session.quiet_periods().values().next().unwrap();
         assert_eq!(period.end, Some(morning(9, 0)));
         assert_eq!(ids(&session), ["cron"]);
         assert_eq!(session.unread().count, 0);
@@ -483,7 +540,8 @@ mod tests {
         let (mut session, _wakes) = session();
         for index in 0..=PAGE_LENGTH {
             let message = sample(&index.to_string(), clock::now(), 3);
-            session.store.insert(&message).unwrap();
+            let server = ServerId::default();
+            session.store.insert(&server, &message).unwrap();
         }
 
         session.load_history();
@@ -498,7 +556,7 @@ mod tests {
     #[test]
     fn deletion_is_immediate_here_even_if_the_server_is_unreachable() {
         let (mut session, wakes) = session();
-        session.config.server = dead_server();
+        first_server(&mut session).address = dead_server();
         session.load_history();
         receive(&mut session, [message("a"), message("b")]);
 
@@ -587,10 +645,9 @@ mod tests {
         let (mut session, wakes) = session();
         let directory = env::temp_dir().join(format!("sysntfy-session-{}", process::id()));
         session.paths.config = directory.join("config.toml");
-        let config = Config::from_input(dead_server(), &[line("cron")], String::new()).unwrap();
 
-        session.save_config(config).unwrap();
-        assert_eq!(session.status(), &ConnectionStatus::Connecting);
+        session.save_config(config(&[&dead_server()])).unwrap();
+        assert_eq!(session.status(), ConnectionStatus::Connecting);
         wakes.recv().unwrap();
         session.poll();
         assert!(matches!(session.status(), ConnectionStatus::Offline(_)));
@@ -604,14 +661,14 @@ mod tests {
             },
             ..line("cron")
         };
-        let config = Config::from_input(dead_server(), &[quiet], String::new()).unwrap();
+        let config = Config::new(vec![server(&dead_server(), &[quiet], "")]).unwrap();
         session.save_config(config).unwrap();
         assert_eq!(ids(&session), Vec::<&str>::new());
 
         session.save_config(Config::default()).unwrap();
-        assert_eq!(session.status(), &ConnectionStatus::NoTopics);
+        assert_eq!(session.status(), ConnectionStatus::NoTopics);
         assert_eq!(ids(&session), ["a"]);
-        assert_eq!(session.config().topics, Vec::<String>::new());
+        assert_eq!(first_server(&mut session).topics, Vec::<String>::new());
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -620,9 +677,84 @@ mod tests {
         let (mut session, _wakes) = session();
         // A directory cannot be created inside a file.
         session.paths.config = env::current_exe().unwrap().join("config.toml");
-        let config = Config::from_input("https://ntfy.example", &[line("cron")], "").unwrap();
 
-        assert!(session.save_config(config).is_err());
-        assert_eq!(session.config().topics, Vec::<String>::new());
+        assert!(
+            session
+                .save_config(config(&["https://ntfy.example"]))
+                .is_err()
+        );
+        assert_eq!(first_server(&mut session).topics, Vec::<String>::new());
+    }
+
+    #[test]
+    fn messages_belong_to_the_server_they_came_from() {
+        let (mut session, _wakes) = session();
+        session.load_history();
+        session.config = config(&["https://a.example", "https://b.example"]);
+        first_server(&mut session).ignored = vec!["cron".to_owned()];
+        let second = session.config.servers.last().unwrap().id.clone();
+
+        session.connections = vec![
+            connection(ServerId::default(), [StreamEvent::Online, message("a")]),
+            connection(second.clone(), [message("b")]),
+        ];
+        session.poll();
+
+        // The topic is only turned off on the first server.
+        assert_eq!(ids(&session), ["b"]);
+        assert!(session.messages().iter().all(|it| it.server == second));
+        assert_eq!(session.status(), ConnectionStatus::Connecting);
+    }
+
+    #[test]
+    fn status_tells_which_server_has_a_problem() {
+        let (mut session, _wakes) = session();
+        session.config = config(&["https://a.example", "https://b.example"]);
+        let second = session.config.servers.last().unwrap().id.clone();
+        let offline = || StreamEvent::Offline("oops".to_owned());
+
+        session.connections = vec![
+            connection(ServerId::default(), [StreamEvent::Online]),
+            connection(second.clone(), [offline()]),
+        ];
+        session.poll();
+        let status = ConnectionStatus::Offline("b.example: oops".to_owned());
+        assert_eq!(session.status(), status);
+
+        session.connections = vec![connection(second, [offline()])];
+        session.poll();
+        let status = ConnectionStatus::Offline("oops".to_owned());
+        assert_eq!(session.status(), status);
+    }
+
+    /// Its messages stay until they expire, but nobody can be told about them.
+    #[test]
+    fn messages_of_a_removed_server_are_only_deleted_here() {
+        let (mut session, wakes) = session();
+        session.load_history();
+        session.config = config(&[&dead_server()]);
+        let gone = ServerId::from("gone".to_owned());
+        session.connections = vec![connection(gone, [message("a")])];
+        session.poll();
+        assert_eq!(ids(&session), ["a"]);
+
+        session.delete("a");
+
+        assert_eq!(ids(&session), Vec::<&str>::new());
+        assert_eq!(session.failed_deletion(), None);
+        assert!(wakes.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_servers_with_topics_are_connected() {
+        let (mut session, _wakes) = session();
+        session.config = config(&["http://127.0.0.1:1", "http://localhost:1"]);
+        first_server(&mut session).topics.clear();
+
+        session.subscribe().unwrap();
+
+        let connected: Vec<_> = session.connections.iter().map(|it| &it.server).collect();
+        let second = session.config.servers.last().unwrap();
+        assert_eq!(connected, [&second.id]);
     }
 }

@@ -11,7 +11,7 @@ use thiserror::Error;
 use ureq::Agent;
 
 use super::{
-    config::Config,
+    config::Server,
     message::{Event, Message},
 };
 
@@ -61,17 +61,17 @@ impl From<SendError<StreamEvent>> for StreamError {
 /// Everything the background thread owns.
 struct Subscriber<F> {
     agent: Agent,
-    config: Config,
+    server: Server,
     since: Option<String>,
     events: Sender<StreamEvent>,
     wake: F,
 }
 
-fn stream_url(config: &Config, since: Option<&str>) -> String {
+fn stream_url(server: &Server, since: Option<&str>) -> String {
     format!(
         "{}/{}/json?since={}",
-        config.server,
-        config.topics.join(","),
+        server.address,
+        server.topics.join(","),
         since.unwrap_or("all")
     )
 }
@@ -116,8 +116,8 @@ where
     fn connect(&mut self) -> Result<(), StreamError> {
         let mut request = self
             .agent
-            .get(stream_url(&self.config, self.since.as_deref()));
-        if let Some(authorization) = self.config.authorization() {
+            .get(stream_url(&self.server, self.since.as_deref()));
+        if let Some(authorization) = self.server.authorization() {
             request = request.header("Authorization", authorization);
         }
         let response = request.call().map_err(|error| match error {
@@ -150,14 +150,14 @@ where
     }
 }
 
-/// Subscribe to the configured topics on a background thread.
+/// Subscribe to the topics of a server on a background thread.
 ///
 /// Dropping the returned receiver cancels the subscription: the thread notices the next time
 /// it has something to report, at the latest on the next keepalive.
 ///
 /// # Arguments
 ///
-/// * `config` - Server, topics, and token
+/// * `server` - Address, topics, and token
 /// * `since` - Last message already received; `None` fetches everything the server still has
 /// * `wake` - Called after each event so the session can process it
 ///
@@ -165,7 +165,7 @@ where
 ///
 /// Returns an error if the thread cannot be started.
 pub fn subscribe<F>(
-    config: Config,
+    server: Server,
     since: Option<String>,
     wake: F,
 ) -> io::Result<Receiver<StreamEvent>>
@@ -180,7 +180,7 @@ where
         .into();
     let subscriber = Subscriber {
         agent,
-        config,
+        server,
         since,
         events,
         wake,
@@ -196,23 +196,23 @@ mod tests {
     use std::{io::Write, net::TcpListener};
 
     use super::*;
-    use crate::backend::config::tests::line;
+    use crate::backend::config::tests::{line, server};
 
     const MESSAGE: &str = r#"{"id":"m1","time":5,"event":"message","topic":"cron"}"#;
 
-    fn config(server: &str) -> Config {
-        Config::from_input(server, &[line("cron,builds")], "tk_test").unwrap()
+    fn two_topics(address: &str) -> Server {
+        server(address, &[line("cron,builds")], "tk_test")
     }
 
     #[test]
     fn url_lists_topics_and_resume_point() {
-        let config = config("https://ntfy.example");
+        let server = two_topics("https://ntfy.example");
 
         assert_eq!(
-            stream_url(&config, None),
+            stream_url(&server, None),
             "https://ntfy.example/cron,builds/json?since=all"
         );
-        assert!(stream_url(&config, Some("m1")).ends_with("?since=m1"));
+        assert!(stream_url(&server, Some("m1")).ends_with("?since=m1"));
     }
 
     #[test]
@@ -220,7 +220,7 @@ mod tests {
         let (events, receiver) = mpsc::channel();
         let mut subscriber = Subscriber {
             agent: Agent::new_with_defaults(),
-            config: config("https://ntfy.example"),
+            server: two_topics("https://ntfy.example"),
             since: None,
             events,
             wake: || {},
@@ -256,7 +256,7 @@ mod tests {
         drop(receiver);
         let mut subscriber = Subscriber {
             agent: Agent::new_with_defaults(),
-            config: config("https://ntfy.example"),
+            server: two_topics("https://ntfy.example"),
             since: None,
             events,
             wake: || {},
@@ -271,7 +271,7 @@ mod tests {
     fn authenticates_streams_and_resumes_after_a_disconnect() {
         // A tiny local server stands in for ntfy: each connection gets one message.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let server = format!("http://{}", listener.local_addr().unwrap());
+        let address = format!("http://{}", listener.local_addr().unwrap());
         let requests = thread::spawn(move || {
             let mut requests = Vec::new();
             for _ in 0..2 {
@@ -291,7 +291,7 @@ mod tests {
             requests
         });
 
-        let events = subscribe(config(&server), None, || {}).unwrap();
+        let events = subscribe(two_topics(&address), None, || {}).unwrap();
         let requests = requests.join().unwrap();
 
         assert_eq!(events.recv().unwrap(), StreamEvent::Online);

@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 import Observation
 
-/// State of the connection to the server.
+/// State of the connection to a server, or to all of them.
 public enum ConnectionStatus: Equatable, Sendable {
     /// Nothing to connect to yet.
     case noTopics
@@ -39,15 +39,15 @@ public final class Session {
 
     /// The settings in use.
     public private(set) var configuration: Configuration
-    /// State of the connection to the server.
-    public private(set) var status = ConnectionStatus.noTopics
+    /// State of the connection to each server that has topics, by its identifier.
+    public private(set) var statuses: [Server.ID: ConnectionStatus] = [:]
     /// Summary of the unread messages, including ones that are not loaded.
     public private(set) var unread = Unread()
     /// The loaded messages, newest first.
     public private(set) var messages: [StoredMessage] = []
     /// The quiet hours in progress, by topic. The messages that they hide are not in ``unread`` or
     /// ``messages``.
-    public private(set) var quietPeriods: [String: QuietPeriod] = [:]
+    public private(set) var quietPeriods: [TopicID: QuietPeriod] = [:]
     /// Why the last deletion did not reach the server, if it failed.
     public private(set) var failedDeletion: String?
     /// Icons and pictures of messages.
@@ -63,21 +63,22 @@ public final class Session {
     }
 
     private var answers: [ActionID: AnswerStatus] = [:]
-    /// Everything that was sent before this time has arrived.
-    private var lastCaughtUp = Date.distantPast
+    /// Everything that a server sent before this time has arrived.
+    private var lastCaughtUp: [Server.ID: Date] = [:]
     /// How many messages to load: none while the history is not on screen.
     private var limit = 0
     private let directory: URL
     private let store: Store
     private let now: () -> Date
-    private var stream: Task<Void, Never>?
+    /// The open connections, by server.
+    private var connections: [Server.ID: (stream: MessageStream, task: Task<Void, Never>)] = [:]
     /// The last ``perform(_:)``, which is done when all of them are.
     private var work: Task<Void, Never>?
     private var isPaused: Bool
     private let hidesQuietMessages: Bool
     private static let logger = Logger(subsystem: "sysntfy", category: "session")
 
-    /// Load the settings and the history, and connect to the server.
+    /// Load the settings and the history, and connect to the servers.
     ///
     /// - Parameters:
     ///   - directory: Where the files are. It is created if needed, and other users of this
@@ -110,28 +111,50 @@ public final class Session {
         refresh()
     }
 
-    /// Replace the connection.
-    private func connect() {
-        stream?.cancel()
-        stream = nil
-        guard !configuration.topics.isEmpty else {
-            status = .noTopics
-            return
+    /// The worst of ``statuses``. If it is a failure, and there are several servers, the reason
+    /// starts with the name of the server.
+    public var status: ConnectionStatus {
+        let all = configuration.servers.compactMap { server in
+            statuses[server.id].map { (server.name, $0) }
         }
-        status = .connecting
-        guard !isPaused else { return }
-        let events = MessageStream(configuration).events(after: attempt { try store.latestID() })
-        // `weak` lets the session be freed while this task is waiting for an event.
-        stream = Task { [weak self] in
-            for await event in events {
-                // An event can still arrive after the connection was replaced.
-                guard let self, !Task.isCancelled else { return }
-                receive(event)
+        for case (let name, .offline(let reason)) in all {
+            return .offline(all.count > 1 ? "\(name): \(reason)" : reason)
+        }
+        guard !all.isEmpty else { return .noTopics }
+        return all.contains { $0.1 == .connecting } ? .connecting : .online
+    }
+
+    /// Open and close connections, so that they match the settings. The others stay as they are.
+    private func connect() {
+        let wanted: [Server.ID: MessageStream] = configuration.servers.reduce(into: [:]) {
+            $0[$1.id] = $1.topics.isEmpty ? nil : MessageStream($1)
+        }
+        for (id, connection) in connections where isPaused || connection.stream != wanted[id] {
+            connection.task.cancel()
+            connections[id] = nil
+        }
+        statuses = statuses.filter { connections[$0.key] != nil }
+        for (id, stream) in wanted where connections[id] == nil {
+            statuses[id] = .connecting
+            if !isPaused {
+                connections[id] = (stream, listen(to: stream, of: id))
             }
         }
     }
 
-    /// Close the connection until ``resume()``, because iOS stops apps that are not on the screen.
+    private func listen(to stream: MessageStream, of server: Server.ID) -> Task<Void, Never> {
+        let events = stream.events(after: attempt { try store.latestID(from: server) })
+        // `weak` lets the session be freed while this task is waiting for an event.
+        return Task { [weak self] in
+            for await event in events {
+                // An event can still arrive after the connection was replaced.
+                guard let self, !Task.isCancelled else { return }
+                receive(event, from: server)
+            }
+        }
+    }
+
+    /// Close the connections until ``resume()``, because iOS stops apps that are not on the screen.
     ///
     /// This also forgets the failures that the user has now seen, so that images are tried again.
     public func pause() {
@@ -194,7 +217,7 @@ public final class Session {
 
     /// Drop expired messages, then bring the unread count and the loaded messages up to date.
     ///
-    /// The connection reports something every minute or two, even if it is only a failure. So
+    /// Each connection reports something every minute or two, even if it is only a failure. So
     /// hidden messages show up soon after the quiet hours, without a timer.
     private func refresh() {
         attempt { try store.prune(before: time - Self.historyDays * 86_400) }
@@ -203,36 +226,36 @@ public final class Session {
         messages = attempt { try store.recent(limit: limit, during: quietPeriods) } ?? messages
     }
 
-    /// Process something that the connection reported.
-    func receive(_ event: StreamEvent) {
+    /// Process something that the connection to a server reported.
+    func receive(_ event: StreamEvent, from server: Server.ID) {
         switch event {
-        case .online: status = .online
+        case .online: statuses[server] = .online
         case .caughtUp:
-            status = .online
-            lastCaughtUp = now()
-        case .offline(let reason): status = .offline(reason)
+            statuses[server] = .online
+            lastCaughtUp[server] = now()
+        case .offline(let reason): statuses[server] = .offline(reason)
         case .message(let message):
             attempt {
-                if configuration.ignores(message.topic) {
-                    try store.discard(message)
+                if configuration.server(server)?.ignores(message.topic) == true {
+                    try store.discard(message, from: server)
                 } else {
-                    try store.insert(message)
+                    try store.insert(message, from: server)
                 }
             }
         case .deletion(let deletion):
-            if attempt({ try store.apply(deletion: deletion) }) == true {
+            if attempt({ try store.apply(deletion: deletion, from: server) }) == true {
                 remove([Removal(deletion)])
             }
         case .reading(let reading):
-            if attempt({ try store.apply(reading: reading) }) == true {
+            if attempt({ try store.apply(reading: reading, from: server) }) == true {
                 remove([Removal(reading)])
             }
         }
         refresh()
     }
 
-    private func loaded(_ id: String) -> Message? {
-        messages.first { $0.id == id }?.message
+    private func loaded(_ id: String) -> StoredMessage? {
+        messages.first { $0.id == id }
     }
 
     /// Whether a message has arrived, or was read before that. It may be deleted by now.
@@ -243,11 +266,8 @@ public final class Session {
     /// Save new settings, and use them. If they cannot be saved, the old ones stay in use.
     public func save(_ configuration: Configuration) throws {
         try configuration.save(to: directory)
-        let isSameStream = MessageStream(configuration) == MessageStream(self.configuration)
         self.configuration = configuration
-        if !isSameStream {
-            connect()
-        }
+        connect()
         refresh()
     }
 
@@ -278,7 +298,7 @@ public final class Session {
     /// Mark one message as read, also if it has not arrived yet.
     public func markRead(_ id: String) {
         attempt { try store.markRead(id: id, at: time) }
-        remove(loaded(id).map { [Removal($0)] } ?? [])
+        remove(loaded(id).map { [Removal($0.message)] } ?? [])
         refresh()
     }
 
@@ -291,14 +311,16 @@ public final class Session {
 
     /// Bring a list of unread messages up to date.
     ///
-    /// If only the notification about a message arrived so far, it stays in the list, unless the
-    /// connection would have delivered the message by now. And if only the notification says that a
+    /// If only the notification about a message arrived so far, it stays in the list, unless its
+    /// server would have delivered the message by now. And if only the notification says that a
     /// message was deleted, it is not counted, although it is still here.
     func update(_ list: inout Badge.List) {
         attempt {
             let missing = try store.missing(from: list.unread.keys)
-            let late = list.unread.filter {
-                missing.contains($0.key) && $0.value.added > lastCaughtUp && status != .noTopics
+            let late = list.unread.filter { id, entry in
+                guard missing.contains(id), let (server, _) = configuration.source(entry.topic)
+                else { return false }
+                return entry.added > lastCaughtUp[server.id] ?? .distantPast
             }
             let here = try store.unreadMessages().map {
                 (
@@ -317,11 +339,15 @@ public final class Session {
 
     /// Delete a loaded message here at once, and on the user's other devices in the background.
     ///
-    /// This includes the other updates of the message, because the server deletes them together.
+    /// This includes the other updates of the message, because the server deletes them together. If
+    /// the server is not in the settings anymore, the message is only deleted here.
     public func delete(_ id: String) {
-        guard let message = loaded(id) else { return }
+        guard let stored = loaded(id) else { return }
+        let message = stored.message
         failedDeletion = nil
-        if let request = URLRequest(deleting: message, using: configuration) {
+        if let server = configuration.server(stored.server),
+            let request = URLRequest(deleting: message, from: server)
+        {
             perform { [self] in
                 do {
                     try await request.send()
@@ -330,7 +356,7 @@ public final class Session {
                 }
             }
         }
-        attempt { try store.delete(message) }
+        attempt { try store.delete(message, from: stored.server) }
         // The clock of the server, which set the time of the message, can be ahead of this one.
         remove([Removal(message, deletedAt: max(time, message.time))])
         refresh()
@@ -344,7 +370,7 @@ public final class Session {
     ///   - id: Identifier of a loaded message
     ///   - index: Position given by the button
     public func answer(_ id: String, index: Int) {
-        if let request = loaded(id)?.request(at: index).flatMap({ URLRequest($0) }) {
+        if let request = loaded(id)?.message.request(at: index).flatMap({ URLRequest($0) }) {
             perform(ActionID(message: id, index: index)) { try await request.send() }
         }
         markRead(id)
@@ -354,24 +380,24 @@ public final class Session {
     ///
     /// The message then counts as read, but not before the server has the answer.
     public func answer(_ id: String, with answer: Answer) {
-        guard let message = loaded(id) else { return }
-        _ = send(answer, to: id, in: message.topic)
+        guard let stored = loaded(id) else { return }
+        _ = send(answer, to: id, in: stored.topic)
     }
 
     /// Answer the question of a notification, whose message may not have arrived yet.
     ///
     /// - Returns: Why this failed, if it did
     public func answer(_ payload: PushPayload, with answer: Answer) async -> AnswerError? {
-        guard let id = payload.messageID, let topic = configuration.topic(of: payload) else {
-            return .notSent("Its topic is not in the settings anymore.")
-        }
-        return await send(answer, to: id, in: topic.name).value
+        guard let id = payload.messageID,
+            let (server, topic) = configuration.source(payload.topicHash)
+        else { return .notSent("Its topic is not in the settings anymore.") }
+        return await send(answer, to: id, in: TopicID(server: server.id, name: topic.name)).value
     }
 
     /// Start to send an answer. The list shows the progress, and ``finish()`` waits for it.
     ///
     /// - Returns: A task that ends with the reason why this failed, if it did
-    private func send(_ answer: Answer, to id: String, in topic: String)
+    private func send(_ answer: Answer, to id: String, in topic: TopicID)
         -> Task<AnswerError?, Never>
     {
         let request = Task { await self.answer(id, in: topic, with: answer) }
@@ -381,10 +407,15 @@ public final class Session {
         return request
     }
 
-    private func answer(_ id: String, in topic: String, with answer: Answer) async -> AnswerError? {
+    private func answer(_ id: String, in topic: TopicID, with answer: Answer) async
+        -> AnswerError?
+    {
+        guard let server = configuration.server(topic.server) else {
+            return .notSent("Its server is not in the settings anymore.")
+        }
         do {
-            let event = try await configuration.send(answer, to: id, in: topic)
-            attempt { try store.apply(answerTo: id, event) }
+            let event = try await server.send(answer, to: id, in: topic.name)
+            attempt { try store.apply(answerTo: id, event, from: server.id) }
             remove([Removal(event)])
         } catch {
             if !error.canRetry {

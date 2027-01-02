@@ -18,14 +18,66 @@ func quietHours(from start: Int = 18 * 60, to end: Int = 9 * 60, days: Set<Int> 
     QuietHours(isEnabled: true, start: start, end: end, days: days)
 }
 
-func configuration(server: String, topics: String = "cron", token: String = "") throws
+/// The server of new settings, with something else in it.
+func server(_ address: String, topics: String = "cron", token: String = "") throws -> Server {
+    var server = Configuration().first
+    try server.setAddress(address)
+    try server.addTopics(topics)
+    server.setToken(token)
+    return server
+}
+
+func configuration(server address: String, topics: String = "cron", token: String = "") throws
     -> Configuration
 {
     var configuration = Configuration()
-    try configuration.setServer(server)
-    try configuration.addTopics(topics)
-    configuration.setToken(token)
+    configuration.first = try server(address, topics: topics, token: token)
     return configuration
+}
+
+extension Configuration {
+    /// The first server, which is the only one in most tests.
+    var first: Server {
+        get { servers[0] }
+        set { try! update(newValue) }
+    }
+
+    /// Add another server.
+    ///
+    /// - Returns: Its identifier
+    mutating func add(_ address: String, topics: String = "cron", token: String = "") throws
+        -> Server.ID
+    {
+        var server = Server()
+        try server.setAddress(address)
+        try server.addTopics(topics)
+        server.setToken(token)
+        try update(server)
+        return server.id
+    }
+}
+
+extension Session {
+    /// Process something, as if the first server had sent it.
+    func receive(_ event: StreamEvent) {
+        receive(event, from: configuration.first.id)
+    }
+}
+
+// The same for the history.
+extension Store {
+    private var first: Server.ID { Configuration().first.id }
+
+    func insert(_ message: Message) throws { try insert(message, from: first) }
+    func discard(_ message: Message) throws { try discard(message, from: first) }
+    func delete(_ message: Message) throws { try delete(message, from: first) }
+    func latestID() throws -> String? { try latestID(from: first) }
+
+    func apply(deletion: Message) throws -> Bool { try apply(deletion: deletion, from: first) }
+    func apply(reading: Message) throws -> Bool { try apply(reading: reading, from: first) }
+    func apply(answerTo id: String, _ event: Message) throws {
+        try apply(answerTo: id, event, from: first)
+    }
 }
 
 /// Run a test with a directory that is deleted afterwards.

@@ -80,14 +80,31 @@ public struct PushPayload: Equatable, Sendable {
     }
 }
 
+extension Server {
+    /// How a notification identifies a topic.
+    func hash(of topic: Topic) -> String {
+        SysntfyCore.hash("\(address)/\(topic.name)")
+    }
+}
+
 extension Configuration {
     // The app that shows the notification only has a few seconds, and away from home, a server
     // with a private address does not answer at all.
     private static let session = URLSession.ephemeral(silence: 10, total: 10)
 
+    /// Find the topic with a hash from a notification, and its server.
+    func source(_ topicHash: String?) -> (server: Server, topic: Topic)? {
+        for server in servers {
+            for topic in server.topics where server.hash(of: topic) == topicHash {
+                return (server, topic)
+            }
+        }
+        return nil
+    }
+
     /// The topic that a notification is about, if it is one in the settings.
     public func topic(of payload: PushPayload) -> Topic? {
-        topics.first { hash("\(server)/\($0.name)") == payload.topicHash }
+        source(payload.topicHash)?.topic
     }
 
     /// Get the message that a notification is about.
@@ -106,14 +123,14 @@ extension Configuration {
     public func message(
         for payload: PushPayload, retry: Duration = .seconds(1)
     ) async throws -> Message? {
-        guard let topic = topic(of: payload), let id = payload.messageID,
-            let url = URL(string: server)
+        guard let (server, topic) = source(payload.topicHash), let id = payload.messageID,
+            let url = URL(string: server.address)
         else { return nil }
         var request = URLRequest(
             url: url.appending(components: topic.name, "json").appending(queryItems: [
                 URLQueryItem(name: "poll", value: "1"), URLQueryItem(name: "id", value: id),
             ]))
-        request.authorize(with: token)
+        request.authorize(with: server.token)
         var isMissing = false
         for delay in [retry, retry * 3, retry * 5] {
             do {
@@ -163,9 +180,11 @@ public struct Silence: Equatable, Sendable, Codable {
     private let rules: [String: Rule]
 
     public init(_ configuration: Configuration) {
-        rules = configuration.topics.reduce(into: [:]) {
-            $0[hash("\(configuration.server)/\($1.name)")] = Rule(
-                isEnabled: $1.isEnabled, quietHours: $1.quietHours)
+        rules = configuration.servers.reduce(into: [:]) { rules, server in
+            for topic in server.topics {
+                rules[server.hash(of: topic)] = Rule(
+                    isEnabled: topic.isEnabled, quietHours: topic.quietHours)
+            }
         }
     }
 

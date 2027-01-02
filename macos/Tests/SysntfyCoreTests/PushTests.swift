@@ -35,6 +35,11 @@ private func reply(_ status: String, _ body: String = "") -> String {
         let payload = PushPayload(["ntfy": ["topic": mailHash]])
 
         #expect(configuration.topic(of: payload)?.name == "mail")
+        // Another server can have such a topic too.
+        var several = try SysntfyCoreTests.configuration(
+            server: "https://a.example", topics: "mail")
+        let id = try several.add("https://ntfy.example", topics: "mail")
+        #expect(several.source(mailHash)?.server.id == id)
         #expect(configuration.topic(of: PushPayload(["ntfy": ["topic": firstID]])) == nil)
     }
 
@@ -47,7 +52,7 @@ private func reply(_ status: String, _ body: String = "") -> String {
         throws
     {
         var configuration = try configuration(server: "https://ntfy.example", topics: "mail cron")
-        configuration.topics[0].quietHours = quietHours(days: [])
+        configuration.first.topics[0].quietHours = quietHours(days: [])
         let now = try #require(Calendar.current.date(minutesAfterMidnight: hour * 60, on: .now))
         func payload(_ topic: String) -> PushPayload {
             let hash = Message(id: topic, time: 0, topic: "https://ntfy.example").notificationID
@@ -56,6 +61,9 @@ private func reply(_ status: String, _ body: String = "") -> String {
 
         let silence = Silence(configuration)
         #expect(silence.isQuiet(payload("mail"), at: now) == isQuiet)
+        // The topics of another server have quiet hours of their own.
+        _ = try configuration.add("https://b.example", topics: "mail")
+        #expect(Silence(configuration).isQuiet(payload("mail"), at: now) == isQuiet)
         #expect(!silence.isQuiet(payload("cron"), at: now))
         #expect(!silence.isQuiet(PushPayload([:]), at: now))
     }
@@ -64,7 +72,7 @@ private func reply(_ status: String, _ body: String = "") -> String {
     @Test func quietHoursAreAlsoSavedWithoutAnythingSecret() async throws {
         var configuration = try configuration(
             server: "https://ntfy.example", topics: "mail", token: "tk_test")
-        configuration.topics[0].quietHours = quietHours()
+        configuration.first.topics[0].quietHours = quietHours()
         let silence = Silence(configuration)
 
         try await withDirectory { directory in
@@ -90,7 +98,7 @@ private func reply(_ status: String, _ body: String = "") -> String {
         ])
         #expect(!Silence(configuration).isQuiet(urgent))
 
-        configuration.topics[0].isEnabled = false
+        configuration.first.topics[0].isEnabled = false
 
         #expect(Silence(configuration).isQuiet(urgent))
         #expect(configuration.topic(of: urgent)?.isEnabled == false)
@@ -133,6 +141,20 @@ private func reply(_ status: String, _ body: String = "") -> String {
         let request = try await server.requests.first(1)[0]
         #expect(request.hasPrefix("GET /mail/json?poll=1&id=m1 "))
         #expect(request.lowercased().contains("authorization: bearer tk_test"))
+    }
+
+    @Test func messageIsFetchedFromItsServerWithTheTokenForIt() async throws {
+        let line = #"{"id":"m1","time":5,"event":"message","topic":"mail","message":"two"}"#
+        let server = try await LocalServer(reply: reply("200 OK", line + "\n"))
+        var configuration = try configuration(
+            server: "http://127.0.0.1:1", topics: "mail", token: "tk_first")
+        _ = try configuration.add(server.address, topics: "mail", token: "tk_second")
+
+        let message = try await configuration.message(for: payload(server: server.address))
+
+        #expect(message?.text == "two")
+        let request = try await server.requests.first(1)[0]
+        #expect(request.contains("tk_second") && !request.contains("tk_first"))
     }
 
     @Test func missingMessageIsAskedForTwice() async throws {
@@ -182,9 +204,10 @@ private func reply(_ status: String, _ body: String = "") -> String {
             directory: directory, environment: .development, version: "1.2.3", delay: delay)
     }
 
+    /// - Returns: The status of the first server
     private func finished(_ registration: PushRegistration) async -> PushStatus {
         await registration.finish()
-        return registration.status
+        return registration.status(of: Configuration().first.id)
     }
 
     /// The body of a request, as a dictionary.
@@ -200,7 +223,7 @@ private func reply(_ status: String, _ body: String = "") -> String {
                 reply: reply("200 OK", #"{"success":true,"id":"d_1","rejected":[]}"#))
             var settings = try configuration(
                 server: server.address, topics: "mail noisy", token: "tk_test")
-            settings.topics[1].isEnabled = false
+            settings.first.topics[1].isEnabled = false
 
             // The second one is a new start of the app.
             for _ in 1...2 {
@@ -245,14 +268,12 @@ private func reply(_ status: String, _ body: String = "") -> String {
             let old = try await LocalServer(reply: reply("200 OK", #"{"id":"d_old"}"#))
             let new = try await LocalServer(reply: reply("200 OK", #"{"id":"d_new"}"#))
             let registration = registration(in: directory)
-            #expect(!registration.isKnown)
 
             for server in [old, new, old] {
                 registration.update(
                     try configuration(server: server.address, token: "tk_test"),
                     deviceToken: deviceToken)
                 #expect(await finished(registration) == .registered)
-                #expect(registration.isKnown)
             }
 
             let goodbye = try await old.requests.first(2)[1]
@@ -302,15 +323,85 @@ private func reply(_ status: String, _ body: String = "") -> String {
     }
 
     /// The last topic can be removed while the server is being told about it.
-    @Test func phoneIsKnownAsSoonAsTheServerIsBeingTold() async throws {
+    @Test func serverIsToldThatTheLastTopicIsGoneIfItMayKnowThePhone() async throws {
         try await withDirectory { directory in
-            let registration = registration(in: directory, delay: .seconds(60))
-            #expect(!registration.isKnown)
+            let server = try await LocalServer(reply: reply("200 OK", #"{"id":"d_1"}"#), delay: 0.1)
+            let registration = registration(in: directory)
+            let empty = try configuration(server: server.address, topics: "")
 
-            registration.update(
-                try configuration(server: "http://127.0.0.1:1"), deviceToken: deviceToken)
+            registration.update(empty, deviceToken: deviceToken)
+            #expect(await finished(registration) == .unknown)
 
-            #expect(registration.isKnown)
+            registration.update(try configuration(server: server.address), deviceToken: deviceToken)
+            let first = try await server.requests.first(1)[0]
+            #expect(try fields(first)["topics"] as? [[String: String]] == [["topic": "cron"]])
+            registration.update(empty, deviceToken: deviceToken)
+
+            #expect(await finished(registration) == .registered)
+            let second = try await server.requests.first(1)[0]
+            #expect(try fields(second)["topics"] as? [[String: String]] == [])
+            #expect(try fields(second)["id"] as? String == "d_1")
+        }
+    }
+
+    @Test func everyServerIsToldAboutItsOwnTopicsAndOnlyAboutChanges() async throws {
+        try await withDirectory { directory in
+            let first = try await LocalServer(reply: reply("200 OK", #"{"id":"d_first"}"#))
+            let second = try await LocalServer(reply: reply("200 OK", #"{"id":"d_second"}"#))
+            let registration = registration(in: directory)
+            var settings = try configuration(
+                server: first.address, topics: "mail", token: "tk_first")
+            let id = try settings.add(second.address, topics: "builds", token: "tk_second")
+
+            registration.update(settings, deviceToken: deviceToken)
+            #expect(await finished(registration) == .registered)
+            #expect(registration.status(of: id) == .registered)
+
+            // Quiet hours are not the business of a server.
+            settings.first.topics[0].quietHours = quietHours()
+            registration.update(settings, deviceToken: deviceToken)
+            await registration.finish()
+            settings.first.topics[0].isEnabled = false
+            registration.update(settings, deviceToken: deviceToken)
+            #expect(registration.status(of: id) == .registered)
+            await registration.finish()
+            settings.remove(id)
+            registration.update(settings, deviceToken: deviceToken)
+            await registration.finish()
+            #expect(registration.status(of: id) == .unknown)
+
+            let (toFirst, toSecond) = (await first.stop(), await second.stop())
+            let topics = try toFirst.map { try fields($0)["topics"] as? [[String: String]] }
+            #expect(topics == [[["topic": "mail"]], []])
+            #expect(toFirst.allSatisfy { $0.contains("tk_first") && !$0.contains("tk_second") })
+            #expect(toSecond.count == 2)
+            #expect(
+                try fields(toSecond[0])["topics"] as? [[String: String]] == [["topic": "builds"]])
+            #expect(toSecond[0].contains("tk_second"))
+            #expect(toSecond[1].hasPrefix("DELETE /v1/devices/d_second "))
+        }
+    }
+
+    /// The second answer is from ntfy.sh, which only knows phones that use Google's service.
+    @Test(arguments: ["404 Not Found", "400 Bad Request"])
+    func serverWithoutOurAdditionsIsNotAFailureAndNotAskedAgain(status: String) async throws {
+        try await withDirectory { directory in
+            let other = try await LocalServer(reply: reply(status))
+            let registration = registration(in: directory)
+            // The other one is asked again, because that may help.
+            var settings = try configuration(server: other.address)
+            let id = try settings.add("http://localhost:1")
+
+            for _ in 1...2 {
+                registration.update(settings, deviceToken: deviceToken)
+                #expect(await finished(registration) == .unsupported)
+                guard case .failed = registration.status(of: id) else {
+                    Issue.record("expected a failure")
+                    return
+                }
+            }
+
+            #expect(await other.stop().count == 1)
         }
     }
 
@@ -338,18 +429,23 @@ private func reply(_ status: String, _ body: String = "") -> String {
             #expect(try await gone.requests.first(1)[0].hasPrefix("DELETE /v1/devices/d_gone "))
             let saved = try #require(
                 try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? NSDictionary)
-            let expected = try JSONSerialization.jsonObject(with: Data("[\(later)]".utf8))
-            #expect(saved["old"] as? NSArray == expected as? NSArray)
+            let new = #"{"server":"\#(server.address)","id":"d_new"}"#
+            let expected = try JSONSerialization.jsonObject(with: Data("[\(later),\(new)]".utf8))
+            #expect(saved["registrations"] as? NSArray == expected as? NSArray)
         }
     }
 
-    /// It only needs to be told, even if there are no topics anymore.
-    @Test func phoneIsKnownWhileAnOldServerWasNotTold() async throws {
+    @Test func oldServerIsToldEvenIfThereAreNoTopicsAnymore() async throws {
         try await withDirectory { directory in
-            let state = #"{"old":[{"server":"http://127.0.0.1:1","id":"d_old"}]}"#
+            let server = try await LocalServer(reply: reply("200 OK"))
+            let state = #"{"old":[{"server":"\#(server.address)","id":"d_old"}]}"#
             try Data(state.utf8).write(to: directory.appending(path: "registration.json"))
+            let registration = registration(in: directory)
 
-            #expect(registration(in: directory).isKnown)
+            registration.update(Configuration(), deviceToken: deviceToken)
+
+            #expect(await finished(registration) == .unknown)
+            #expect(await server.stop().map { $0.hasPrefix("DELETE /v1/devices/d_old ") } == [true])
         }
     }
 
@@ -365,7 +461,11 @@ private func reply(_ status: String, _ body: String = "") -> String {
 
             #expect(
                 await finished(registration) == .failed("No access to work: check the token."))
-            #expect(registration.isKnown)
+            #expect(
+                try String(
+                    contentsOf: directory.appending(path: "registration.json"),
+                    encoding: .utf8
+                ).contains("d_1"))
         }
     }
 
@@ -387,7 +487,6 @@ private func reply(_ status: String, _ body: String = "") -> String {
     }
 
     @Test(arguments: [
-        ("404 Not Found", "This server is not set up to send notifications to iPhones."),
         ("429 Too Many Requests", "Too many changes. Try again in a few minutes."),
         ("409 Conflict", "The server answered with error 409."),
     ])

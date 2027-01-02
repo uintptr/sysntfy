@@ -32,6 +32,18 @@ public struct Topic: Equatable, Sendable, Codable, Identifiable {
     public var id: String { name }
 }
 
+/// A topic on one of the servers.
+public struct TopicID: Hashable, Sendable {
+    /// Identifier of the server in the settings.
+    public let server: Server.ID
+    /// Name on the server.
+    public let name: String
+
+    public init(server: Server.ID, name: String) {
+        (self.server, self.name) = (server, name)
+    }
+}
+
 extension Topic {
     /// Swift would write this by itself, but then refuse files from before there were quiet hours.
     public init(from decoder: Decoder) throws {
@@ -47,22 +59,26 @@ extension Topic {
 enum ConfigurationError: LocalizedError, Equatable {
     case invalidServer
     case insecureServer
+    case knownServer
     case invalidTopic(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidServer: "The address must start with https:// or http://"
         case .insecureServer: "On the iPhone, the address must start with https://"
+        case .knownServer: "This server is already in the settings."
         case .invalidTopic(let name):
             "“\(name)” is not a topic: use up to 64 letters, digits, “-” or “_”"
         }
     }
 }
 
-/// Connection settings for one ntfy server.
-public struct Configuration: Equatable, Sendable, Codable {
+/// An ntfy server, and what to get from it.
+public struct Server: Equatable, Sendable, Codable, Identifiable {
+    /// Stays the same when the address changes. The history has it for each message.
+    public let id: String
     /// Address of the server, without a slash at the end.
-    public private(set) var server = "https://ntfy.sh"
+    public fileprivate(set) var address = "https://ntfy.sh"
     /// Topics to subscribe to.
     public var topics: [Topic] = []
     private(set) var token: Token?
@@ -70,6 +86,22 @@ public struct Configuration: Equatable, Sendable, Codable {
     /// The access token as text to edit, which is empty if there is none.
     public var tokenText: String {
         token?.secret ?? ""
+    }
+
+    /// The address without `https://`, to tell the servers apart.
+    public var name: String {
+        address.firstRange(of: "://").map { String(address[$0.upperBound...]) } ?? address
+    }
+
+    /// A server that is not in the settings yet.
+    public init() {
+        self.init(id: UUID().uuidString)
+    }
+
+    /// - Parameter id: Empty for the server from before there could be several. The messages in the
+    ///   history that do not say where they are from belong to it
+    fileprivate init(id: String) {
+        self.id = id
     }
 
     #if os(iOS)
@@ -86,18 +118,18 @@ public struct Configuration: Equatable, Sendable, Codable {
     /// Spaces around the address and slashes at its end are removed. The name of the server becomes
     /// lowercase, and the usual port is left out: notifications on the iPhone are recognized by the
     /// address, so there can only be one way to write it.
-    public mutating func setServer(_ text: String) throws {
-        try setServer(text, allowsHTTP: Self.allowsHTTP)
+    public mutating func setAddress(_ text: String) throws {
+        try setAddress(text, allowsHTTP: Self.allowsHTTP)
     }
 
-    mutating func setServer(_ text: String, allowsHTTP: Bool) throws {
+    mutating func setAddress(_ text: String, allowsHTTP: Bool) throws {
         let refusal: ConfigurationError = allowsHTTP ? .invalidServer : .insecureServer
-        var address = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        while address.hasSuffix("/") {
-            address.removeLast()
+        var typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while typed.hasSuffix("/") {
+            typed.removeLast()
         }
-        guard !address.contains(where: \.isWhitespace), webURL(address) != nil,
-            var parts = URLComponents(string: address)
+        guard !typed.contains(where: \.isWhitespace), webURL(typed) != nil,
+            var parts = URLComponents(string: typed)
         else { throw refusal }
         parts.scheme = parts.scheme?.lowercased()
         parts.host = parts.host?.lowercased()
@@ -108,10 +140,10 @@ public struct Configuration: Equatable, Sendable, Codable {
             throw refusal
         }
         // Older versions saved the name of the server as it was typed.
-        if parts.host != URLComponents(string: server)?.host?.lowercased() {
+        if parts.host != URLComponents(string: address)?.host?.lowercased() {
             token = nil
         }
-        server = cleaned
+        address = cleaned
     }
 
     /// Change the access token. A blank one means no token.
@@ -134,14 +166,81 @@ public struct Configuration: Equatable, Sendable, Codable {
         topics = added
     }
 
-    /// The quiet hours in progress at a time, by topic.
-    func quietPeriods(at now: Date) -> [String: QuietPeriod] {
-        topics.reduce(into: [:]) { $0[$1.name] = $1.quietHours.period(at: now) }
-    }
-
     /// Whether messages from a topic are to be discarded.
     func ignores(_ topic: String) -> Bool {
         topics.contains { $0.name == topic && !$0.isEnabled }
+    }
+}
+
+extension Server {
+    /// The part of ``Configuration`` that there was before there could be several servers.
+    private struct Single: Decodable {
+        let server: String
+        let topics: [Topic]
+        let token: Token?
+    }
+
+    /// Read a file from before there could be several servers.
+    fileprivate init(single data: Data) throws {
+        let single = try JSONDecoder().decode(Single.self, from: data)
+        self.init(id: "")
+        (address, topics, token) = (single.server, single.topics, single.token)
+    }
+}
+
+/// The settings: the servers, and everything about them. There is always at least one.
+public struct Configuration: Equatable, Sendable, Codable {
+    /// In the order in which they were added.
+    public private(set) var servers = [Server(id: "")]
+
+    /// Whether there are topics to subscribe to.
+    public var hasTopics: Bool {
+        servers.contains { !$0.topics.isEmpty }
+    }
+
+    /// Find a server.
+    public func server(_ id: Server.ID) -> Server? {
+        servers.first { $0.id == id }
+    }
+
+    /// Add a server, or replace the one with the same identifier. Notifications are recognized by
+    /// the address, so each one can only be there once.
+    public mutating func update(_ server: Server) throws {
+        let others = servers.filter { $0.id != server.id }
+        guard !others.contains(where: { $0.address == server.address }) else {
+            throw ConfigurationError.knownServer
+        }
+        if let index = servers.firstIndex(where: { $0.id == server.id }) {
+            servers[index] = server
+        } else {
+            servers.append(server)
+        }
+    }
+
+    /// Remove a server and its topics, unless it is the only one.
+    public mutating func remove(_ id: Server.ID) {
+        if servers.count > 1 {
+            servers.removeAll { $0.id == id }
+        }
+    }
+
+    /// The quiet hours in progress at a time, by topic.
+    func quietPeriods(at now: Date) -> [TopicID: QuietPeriod] {
+        servers.reduce(into: [:]) { periods, server in
+            for topic in server.topics {
+                periods[TopicID(server: server.id, name: topic.name)] =
+                    topic.quietHours.period(at: now)
+            }
+        }
+    }
+
+    /// What to call a topic: its name, and the one of its server if others have such a topic too.
+    public func label(of topic: TopicID) -> String {
+        let servers = servers.filter { $0.topics.contains { $0.name == topic.name } }
+        guard servers.contains(where: { $0.id != topic.server }),
+            let server = server(topic.server)
+        else { return topic.name }
+        return "\(topic.name) (\(server.name))"
     }
 }
 
@@ -162,10 +261,18 @@ extension Configuration {
     /// Load the configuration, or return the default one if there is no file.
     public static func load(from directory: URL) throws -> Self {
         if let data = try contents(of: file(in: directory)) {
-            return try JSONDecoder().decode(Self.self, from: data)
+            do {
+                return try JSONDecoder().decode(Self.self, from: data)
+            } catch DecodingError.keyNotFound(let key, _) where key.stringValue == "servers" {
+                return Self(servers: [try Server(single: data)])
+            }
         }
         if let data = try contents(of: directory.appending(path: "config.toml")) {
-            return try Self(rustFile: String(decoding: data, as: UTF8.self))
+            let text = String(decoding: data, as: UTF8.self)
+            // Since that app can have several servers, its file is different.
+            if !text.contains("[[servers]]") {
+                return try Self(rustFile: text)
+            }
         }
         return Self()
     }
@@ -176,19 +283,21 @@ extension Configuration {
         // quiet hours are not the default ones.
         let sections = text.split(separator: "[quiet_hours.", omittingEmptySubsequences: false)
         let settings = sections[0]
-        if let server = Self.values("server", in: settings).first {
-            try setServer(server)
+        var server = Server(id: "")
+        if let address = Self.values("server", in: settings).first {
+            try server.setAddress(address)
         }
-        setToken(Self.values("token", in: settings).first ?? "")
-        try addTopics(Self.values("topics", in: settings).joined(separator: " "))
+        server.setToken(Self.values("token", in: settings).first ?? "")
+        try server.addTopics(Self.values("topics", in: settings).joined(separator: " "))
         let ignored = Self.values("ignored", in: settings)
-        for index in topics.indices {
-            let name = topics[index].name
-            topics[index].isEnabled = !ignored.contains(name)
+        for index in server.topics.indices {
+            let name = server.topics[index].name
+            server.topics[index].isEnabled = !ignored.contains(name)
             if let table = sections.dropFirst().first(where: { $0.hasPrefix(name + "]") }) {
-                topics[index].quietHours = Self.quietHours(rustTable: table)
+                server.topics[index].quietHours = Self.quietHours(rustTable: table)
             }
         }
+        servers = [server]
     }
 
     /// The value of a key in a TOML file, or each value if it is a list.

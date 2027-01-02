@@ -4,13 +4,18 @@ import SysntfyViews
 
 /// The settings window. Every change is saved and used right away.
 struct SettingsView: View {
-    private enum Field {
-        case server
-        case token
+    private enum Field: Hashable {
+        case address(Server.ID)
+        case token(Server.ID)
+
+        var server: Server.ID {
+            switch self {
+            case .address(let id), .token(let id): id
+            }
+        }
     }
 
-    // `@Bindable` lets text fields and switches change the form.
-    @Bindable var form: SettingsForm
+    let form: SettingsForm
     @State private var login = LoginItem()
     @FocusState private var focus: Field?
 
@@ -18,42 +23,69 @@ struct SettingsView: View {
         // Leave room for the title bar.
         FittingHeight(max: (NSScreen.main?.visibleFrame.height ?? 800) - 40) { sections }
             .frame(width: 580)
-            // Leaving both fields is enough to save them, as in the settings of macOS. Only
-            // together, because a new token may be for the address that is typed next, and must not
-            // be sent to the old one.
-            .onChange(of: focus) {
-                if focus == nil { form.saveServer() }
+            // Leaving both fields of a server is enough to save them, as in the settings of macOS.
+            // Only together, because a new token may be for the address that is typed next, and must
+            // not be sent to the old one.
+            .onChange(of: focus) { old, new in
+                if let old, old.server != new?.server { form.saveServer(old.server) }
             }
     }
 
     private var sections: some View {
         Form {
-            Section("Server") {
-                TextField("Address", text: $form.server, prompt: Text(verbatim: "https://ntfy.sh"))
-                    .focused($focus, equals: .server)
-                    .onSubmit(form.saveServer)
-                SecureField("Access token", text: $form.token, prompt: Text("Optional"))
-                    .focused($focus, equals: .token)
-                    // Not saved yet, because the address may have to change first.
-                    .onSubmit { focus = .server }
-                message(form.serverError)
+            ForEach(form.servers) { server in
+                self.server(server)
+                topics(of: server)
             }
             Section {
-                ForEach(form.topics) { topic in
-                    TopicRow(topic: Binding(get: { topic }, set: form.update)) {
-                        form.remove(topic)
-                    }
+                Button("Add Server") { focus = .address(form.addServer()) }
+            }
+            Section("General") {
+                Toggle("Open at login", isOn: $login.isEnabled)
+                message(login.error)
+                LabeledContent("Version", value: "\(AppVersion.current)")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func server(_ server: ServerForm) -> some View {
+        // Lets text fields change the form.
+        @Bindable var server = server
+        return Section(form.titles(of: server).server) {
+            TextField("Address", text: $server.address, prompt: Text(verbatim: "https://ntfy.sh"))
+                .focused($focus, equals: .address(server.id))
+                .onSubmit(server.saveServer)
+            SecureField("Access token", text: $server.token, prompt: Text("Optional"))
+                .focused($focus, equals: .token(server.id))
+                // Not saved yet, because the address may have to change first.
+                .onSubmit { focus = .address(server.id) }
+            message(server.serverError)
+            if form.canRemove(server) {
+                RemoveServerButton(form: form, server: server)
+            }
+        }
+    }
+
+    private func topics(of server: ServerForm) -> some View {
+        @Bindable var server = server
+        return Section {
+            ForEach(server.topics) { row in
+                TopicRow(topic: Binding(get: { row.topic }, set: server.update)) {
+                    server.remove(row.topic)
                 }
-                HStack {
-                    TextField("New topic", text: $form.newTopic, prompt: Text("Add a topic"))
-                        .labelsHidden()
-                        .onSubmit(form.addTopic)
-                    Button("Add", action: form.addTopic).disabled(form.newTopic.isEmpty)
-                }
-                message(form.topicError)
-            } header: {
-                Text("Topics")
-            } footer: {
+            }
+            HStack {
+                TextField("New topic", text: $server.newTopic, prompt: Text("Add a topic"))
+                    .labelsHidden()
+                    .onSubmit(server.addTopic)
+                Button("Add", action: server.addTopic).disabled(server.newTopic.isEmpty)
+            }
+            message(server.topicError)
+        } header: {
+            Text(form.titles(of: server).topics)
+        } footer: {
+            if server.id == form.servers.last?.id {
                 Text(
                     """
                     Turn a topic off to ignore its new messages for now. The moon sets quiet hours: \
@@ -65,13 +97,7 @@ struct SettingsView: View {
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Section("General") {
-                Toggle("Open at login", isOn: $login.isEnabled)
-                message(login.error)
-                LabeledContent("Version", value: "\(AppVersion.current)")
-            }
         }
-        .formStyle(.grouped)
     }
 
     @ViewBuilder private func message(_ error: String?) -> some View {
