@@ -13,13 +13,19 @@ Window Maker dock on Linux. With them come [`ntfy`](#ntfy-command-line), a progr
   <img src="assets/screenshots/iphone-lock-screen.png" width="210" alt="The lock screen of an iPhone, with the pictures of the topics in the notifications">
 </p>
 
-- **Delete it once.** A notification that you delete on one device goes away on the others, also from the
-  [lock screen of the iPhone](#iphone). Without a connection, the apps [keep the deletion](#deleting) until the
-  server has it.
-- **A [picture](#pictures) for each topic**, in the lists and in the notifications on the iPhone.
-- **Questions** with buttons, or with an answer that you type, also from scripts.
+These work with ntfy.sh, and with any other ntfy server from version 2.16 on:
+
+- **Delete it once.** A notification that you delete on one device goes away on the others. Without a
+  connection, the apps [keep the deletion](#deleting) until the server has it.
 - **Quiet hours** for each topic, such as nights and weekends.
 - **Several servers**, such as your own and ntfy.sh.
+
+These need [our own server](#server), and **do not work with ntfy.sh**:
+
+- **Notifications on the [iPhone](#iphone)**, which also go away from its lock screen when you delete them on
+  another device. With other servers, the iPhone app only shows messages while it is open.
+- **A [picture](#pictures) for each topic**, in the lists and in the notifications on the iPhone.
+- **Questions** with buttons, or with an answer that you type, also from scripts.
 
 On Linux, the number in the dock counts the unread notifications, and turns red when one of them is urgent:
 
@@ -256,8 +262,20 @@ script.
 
 ## Server
 
-The apps work with any [ntfy](https://ntfy.sh) server. The one in `src/bin/ntfy-server/` also sends notifications to our
-iPhone app, and has questions. It is one program without logins, for a network at home. See
+The apps and `ntfy` work with any [ntfy](https://ntfy.sh) server, but some features need the one in
+`src/bin/ntfy-server/`:
+
+| | ntfy.sh and other ntfy servers | Our own server |
+|---|---|---|
+| Notifications on macOS and Linux | Yes | Yes |
+| Deleting on all devices | Yes, from ntfy 2.16 on | Yes |
+| An icon for a single message | Yes | Yes |
+| Access tokens | Yes | No, it has no logins |
+| Notifications on the iPhone | No, messages only show up in the open app | Yes |
+| A picture for each topic (`ntfy icon`) | No | Yes |
+| Questions (`ntfy ask`) | No | Yes |
+
+Our server is one program without logins, for a network at home. See
 [its documentation](src/bin/ntfy-server/README.md).
 
 ## Version
