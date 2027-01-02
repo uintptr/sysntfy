@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/uintptr/sysntfy/main/install.sh | s
 ```
 
 It puts the app for macOS in `/Applications`, and the one for Linux in `~/.local/bin`, which needs glibc
-2.35 or newer. The command line program [`ntfy`](#command-line) goes to `~/.local/bin` on both. To install
+2.35 or newer. The command line program [`ntfy`](#ntfy-command-line) goes to `~/.local/bin` on both. To install
 only that one, for example on a server:
 
 ```sh
@@ -142,26 +142,47 @@ A message that is marked as read in ntfy's web app also counts as read here.
 
 On macOS, the settings and notifications are stored in `~/Library/Application Support/sysntfy`.
 
-## Command line
+## ntfy (command line)
 
 `ntfy` sends notifications, asks questions, deletes notifications, and shows the ones of a topic as they
-arrive:
+arrive. The [installer](#install) has it.
 
 ```sh
 ntfy send builds "tests are green" -t CI
-ntfy ask builds "Deploy to production?" --timeout 120 && ./deploy.sh
 ntfy listen builds --since 1h
 ```
 
-`ntfy ask` prints the answer. It also works if the question is answered on the iPhone or in the macOS app,
-and its exit status says what the answer was. `ntfy --help` has the details.
+`ntfy send` prints the ID of the notification. With it, you can delete the notification on all devices:
 
-The [installer](#install) has it. To build it yourself, `cargo install --path cli` needs only Rust.
-`cli/build.sh` builds it in `target/cli` for Macs with
-Apple silicon, and for Linux on x86_64 and arm64, which needs podman. The ones for Linux run on any
-distribution.
+```sh
+id=$(ntfy send builds "Deploying...")
+./deploy.sh
+ntfy delete builds "$id"
+```
 
-It reads the server, and the topic to use when none is given, from `~/.config/ntfy/cli.toml`:
+`ntfy ask` waits for an answer, and prints it. People answer on the iPhone or in the macOS app, and the
+server needs [our additions to ntfy](https://github.com/uintptr/ntfy/blob/sysntfy/SYSNTFY.md#questions):
+
+```sh
+ntfy ask builds "Deploy to production?" --timeout 120 && ./deploy.sh
+ntfy ask builds "Which branch?" --choices main,dev,staging
+ntfy ask builds "Which disks?" --choices sda,sdb,sdc --multiple
+ntfy ask builds "Which branch?" --choices main,dev --text    # Or type another answer
+name=$(ntfy ask builds "Name of the release?" --text)
+```
+
+Without `--choices` and `--text`, the answers are yes and no. Its exit status says what happened:
+
+| Status | Meaning |
+|---|---|
+| 0 | The first choice. With `--multiple` or only `--text`: any answer |
+| 1 | Another answer |
+| 2 | Nobody answered in time, which is 5 minutes without `--timeout`, or the question was deleted |
+| 3 | An error |
+
+`ntfy --help`, and for example `ntfy ask --help`, have all the options.
+
+`ntfy` reads the server, and the topic to use when none is given, from `~/.config/ntfy/cli.toml`:
 
 ```toml
 server = "https://ntfy.example.com"
@@ -169,6 +190,10 @@ topic = "builds"
 ```
 
 If the server needs an access token, put it in the environment variable `NTFY_TOKEN`.
+
+To build the program yourself, `cargo install --path cli` needs only Rust. `cli/build.sh` builds it in
+`target/cli` for Macs with Apple silicon, and for Linux on x86_64 and arm64, which needs podman. The ones
+for Linux run on any distribution.
 
 The program replaces a script, `ntfy_send`. With a link of that name to it, it has the same options as the
 script.
