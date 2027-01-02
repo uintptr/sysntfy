@@ -131,8 +131,8 @@ On the iPhone, the red number on the app's icon counts the unread messages, also
 closed. Messages that were deleted on another device are no longer counted once their notification is
 taken off the screen, or the app is opened.
 
-To set quiet hours on the iPhone, tap a topic in the settings. Its messages are not hidden there,
-because an app cannot hide notifications: they arrive without a sound, and do not light up the screen.
+On the iPhone, quiet hours do not hide messages, because an app cannot hide notifications: they arrive
+without a sound, and do not light up the screen.
 
 A message can ask a question, if the server has
 [our additions to ntfy](https://github.com/uintptr/ntfy/blob/sysntfy/SYSNTFY.md#questions). Pick an

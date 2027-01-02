@@ -48,6 +48,8 @@ public struct DayPicker: View {
                 .accessibilityLabel(name)
             }
         }
+        // Seven buttons with larger text are too wide for an iPhone.
+        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
     private func isChosen(day: Int) -> Binding<Bool> {

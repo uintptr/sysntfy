@@ -101,15 +101,8 @@ struct SettingsView: View {
         @Bindable var server = server
         return Section {
             ForEach(server.topics) { row in
-                NavigationLink {
-                    TopicView(
-                        topic: Binding(get: { row.topic }, set: server.update),
-                        remove: { server.remove(row.topic) })
-                } label: {
-                    label(of: row.topic)
-                }
-                .swipeActions {
-                    Button("Remove", role: .destructive) { server.remove(row.topic) }
+                TopicRow(topic: Binding(get: { row.topic }, set: server.update)) {
+                    server.remove(row.topic)
                 }
             }
             HStack {
@@ -123,22 +116,12 @@ struct SettingsView: View {
             Text(form.titles(of: server).topics)
         } footer: {
             if server.id == form.servers.last?.id {
-                Text("Tap a topic to set quiet hours, or to turn it off for now.")
-            }
-        }
-    }
-
-    private func label(of topic: Topic) -> some View {
-        HStack {
-            TopicTile(topic: topic.name, size: 28).opacity(topic.isEnabled ? 1 : 0.4)
-            Text(topic.name)
-            Spacer()
-            if !topic.isEnabled {
-                Text("Off").foregroundStyle(.secondary)
-            } else if topic.quietHours.isEnabled {
-                Image(systemName: "moon.fill")
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Has quiet hours")
+                Text(
+                    """
+                    Turn a topic off to ignore its new messages for now. The moon sets quiet hours: \
+                    notifications then arrive without a sound, and do not light up the screen, \
+                    except for high-priority ones. Swipe a topic to the left to remove it.
+                    """)
             }
         }
     }
