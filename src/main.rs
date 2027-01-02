@@ -41,7 +41,7 @@ fn main() -> Result<()> {
     let data = directories.data_dir();
     create_private_directory(data).with_context(|| format!("creating {}", data.display()))?;
     ui::run(Paths {
-        config: directories.config_dir().join("config.toml"),
+        config: directories.config_dir().join("config.json"),
         database: data.join("history.db"),
     })
 }

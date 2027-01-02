@@ -9,6 +9,7 @@ mod clock;
 mod config;
 mod images;
 mod message;
+mod old_config;
 mod quiet_hours;
 mod session;
 mod store;
@@ -22,7 +23,7 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_COM
 
 pub use self::{
     actions::ActionStatus,
-    config::{Config, ConfigError, Server, ServerId, TopicLine},
+    config::{Config, ConfigError, Server, ServerId, Topic},
     images::ImageLoader,
     message::{Message, MessageButton},
     quiet_hours::{QuietHours, QuietPeriods},

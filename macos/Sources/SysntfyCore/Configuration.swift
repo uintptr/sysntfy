@@ -244,7 +244,8 @@ public struct Configuration: Equatable, Sendable, Codable {
     }
 }
 
-// Files. The Rust app has its own file, which is only read, and only until there is a new one.
+// Files. The Linux app uses the same format, so that both can share a file: a change to it needs
+// the same change in `src/backend/config.rs`.
 extension Configuration {
     private static func file(in directory: URL) -> URL {
         directory.appending(path: "config.json")
@@ -269,7 +270,7 @@ extension Configuration {
         }
         if let data = try contents(of: directory.appending(path: "config.toml")) {
             let text = String(decoding: data, as: UTF8.self)
-            // Since that app can have several servers, its file is different.
+            // Version 1.0.7 of that app could have several servers, and its file is different.
             if !text.contains("[[servers]]") {
                 return try Self(rustFile: text)
             }
@@ -277,7 +278,7 @@ extension Configuration {
         return Self()
     }
 
-    /// Read the `config.toml` of the Rust app. This only understands what that app writes.
+    /// Read the `config.toml` that the Rust app had before. This only understands what it wrote.
     init(rustFile text: String) throws {
         // The settings of the app, then a table such as "[quiet_hours.cron]" for each topic whose
         // quiet hours are not the default ones.
@@ -328,11 +329,12 @@ extension Configuration {
     /// Save the configuration to a file that only the current user can read.
     ///
     /// The text goes to a temporary file that then replaces the old one, so a crash never leaves
-    /// half a file behind.
+    /// half a file behind. If the file is a link, such as to a repository that several computers
+    /// share, it stays one.
     func save(to directory: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let file = Self.file(in: directory).path(percentEncoded: false)
+        let file = Self.file(in: directory).resolvingSymlinksInPath().path(percentEncoded: false)
         let temporary = file + ".tmp"
         let isCreated = FileManager.default.createFile(
             atPath: temporary, contents: try encoder.encode(self),

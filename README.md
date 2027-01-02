@@ -124,6 +124,11 @@ show up when you open the app.
 Turn a topic off in the settings to ignore its new messages for a while. The version that is running
 is at the bottom of the settings.
 
+The settings are in `~/Library/Application Support/sysntfy/config.json` on a Mac, and in
+`~/.config/sysntfy/config.json` on Linux. The format is the same, so you can share one file, for example
+in a repository with a link to it on each computer. The apps only read it when they start, so start them
+again after it changed elsewhere. It includes the access tokens.
+
 A topic can also have quiet hours: click the moon next to it, and choose the hours and days. Its new
 messages then stay hidden until the quiet hours end, unless their priority is high or urgent.
 

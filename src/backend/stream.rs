@@ -68,10 +68,11 @@ struct Subscriber<F> {
 }
 
 fn stream_url(server: &Server, since: Option<&str>) -> String {
+    let topics = server.topics.iter().map(|topic| topic.name.as_str());
     format!(
         "{}/{}/json?since={}",
         server.address,
-        server.topics.join(","),
+        topics.collect::<Vec<_>>().join(","),
         since.unwrap_or("all")
     )
 }

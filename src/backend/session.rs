@@ -393,7 +393,7 @@ mod tests {
     use super::*;
     use crate::backend::{
         config::{
-            TopicLine,
+            Topic,
             tests::{config, line, server},
         },
         message::{Action, HttpAction, Message, tests::sample},
@@ -410,7 +410,7 @@ mod tests {
     fn session() -> (Session, Receiver<()>) {
         let (sender, wakes) = mpsc::channel();
         let paths = Paths {
-            config: "/nonexistent/config.toml".into(),
+            config: "/nonexistent/config.json".into(),
             database: ":memory:".into(),
         };
         // Sending fails once a test is over, which does not matter.
@@ -483,7 +483,10 @@ mod tests {
     #[test]
     fn ignored_and_expired_messages_are_dropped() {
         let (mut session, _wakes) = session();
-        first_server(&mut session).ignored = vec!["noisy".to_owned()];
+        first_server(&mut session).topics = vec![Topic {
+            enabled: false,
+            ..line("noisy")
+        }];
         session.load_history();
         let noisy = Message {
             topic: "noisy".to_owned(),
@@ -504,7 +507,7 @@ mod tests {
     #[test]
     fn hidden_messages_show_up_after_the_quiet_hours() {
         let (mut session, _wakes) = session();
-        let work = TopicLine {
+        let work = Topic {
             quiet_hours: nights(),
             ..line("work")
         };
@@ -644,7 +647,7 @@ mod tests {
     fn saving_a_configuration_reconnects_and_applies_quiet_hours() {
         let (mut session, wakes) = session();
         let directory = env::temp_dir().join(format!("sysntfy-session-{}", process::id()));
-        session.paths.config = directory.join("config.toml");
+        session.paths.config = directory.join("config.json");
 
         session.save_config(config(&[&dead_server()])).unwrap();
         assert_eq!(session.status(), ConnectionStatus::Connecting);
@@ -654,7 +657,7 @@ mod tests {
 
         session.load_history();
         receive(&mut session, [message("a")]);
-        let quiet = TopicLine {
+        let quiet = Topic {
             quiet_hours: QuietHours {
                 days: [true; 7],
                 ..nights()
@@ -668,7 +671,7 @@ mod tests {
         session.save_config(Config::default()).unwrap();
         assert_eq!(session.status(), ConnectionStatus::NoTopics);
         assert_eq!(ids(&session), ["a"]);
-        assert_eq!(first_server(&mut session).topics, Vec::<String>::new());
+        assert_eq!(first_server(&mut session).topics, []);
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -676,14 +679,14 @@ mod tests {
     fn configuration_that_cannot_be_saved_is_not_used() {
         let (mut session, _wakes) = session();
         // A directory cannot be created inside a file.
-        session.paths.config = env::current_exe().unwrap().join("config.toml");
+        session.paths.config = env::current_exe().unwrap().join("config.json");
 
         assert!(
             session
                 .save_config(config(&["https://ntfy.example"]))
                 .is_err()
         );
-        assert_eq!(first_server(&mut session).topics, Vec::<String>::new());
+        assert_eq!(first_server(&mut session).topics, []);
     }
 
     #[test]
@@ -691,7 +694,9 @@ mod tests {
         let (mut session, _wakes) = session();
         session.load_history();
         session.config = config(&["https://a.example", "https://b.example"]);
-        first_server(&mut session).ignored = vec!["cron".to_owned()];
+        for topic in &mut first_server(&mut session).topics {
+            topic.enabled = false;
+        }
         let second = session.config.servers.last().unwrap().id.clone();
 
         session.connections = vec![

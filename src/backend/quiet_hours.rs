@@ -6,7 +6,7 @@ use jiff::{
     Timestamp, ToSpan, ZonedDateTime,
     civil::{DateTime, Time},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::config::TopicId;
 
@@ -14,7 +14,8 @@ use super::config::TopicId;
 pub type QuietPeriods = BTreeMap<TopicId, QuietPeriod>;
 
 /// Parts of the week when new messages from a topic stay hidden, unless they are urgent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// `Deserialize` is for the old `config.toml`. The new file has them as in [`file_format`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct QuietHours {
     /// Whether they are in use.
@@ -118,6 +119,69 @@ impl QuietHours {
         Some(QuietPeriod {
             start: start.map_or(Timestamp::MIN, ZonedDateTime::timestamp),
             end: end.cloned(),
+        })
+    }
+}
+
+/// Quiet hours in `config.json`, which the Mac app defines. Serde calls these functions for fields
+/// with `#[serde(with = "...")]`.
+pub mod file_format {
+    use jiff::{SignedDuration, civil::Time};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    use super::QuietHours;
+
+    // In alphabetical order, as the Mac app writes them.
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SavedQuietHours {
+        /// The quiet days, where Sunday is 1.
+        days: Vec<usize>,
+        /// In minutes after midnight.
+        end: i64,
+        is_enabled: bool,
+        /// In minutes after midnight.
+        start: i64,
+    }
+
+    fn minutes(time: Time) -> i64 {
+        time.duration_since(Time::midnight()).as_mins()
+    }
+
+    fn time<E>(minutes: i64) -> Result<Time, E>
+    where
+        E: Error,
+    {
+        let time = Time::midnight().checked_add(SignedDuration::from_mins(minutes));
+        time.map_err(|_| E::custom(format!("{minutes} is not a time in minutes after midnight")))
+    }
+
+    /// Write quiet hours.
+    pub fn serialize<S>(hours: &QuietHours, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let days = (1..).zip(&hours.days).filter(|(_, is_quiet)| **is_quiet);
+        let saved = SavedQuietHours {
+            days: days.map(|(day, _)| day).collect(),
+            end: minutes(hours.end),
+            is_enabled: hours.enabled,
+            start: minutes(hours.start),
+        };
+        saved.serialize(serializer)
+    }
+
+    /// Read quiet hours.
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<QuietHours, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let saved = SavedQuietHours::deserialize(deserializer)?;
+        Ok(QuietHours {
+            enabled: saved.is_enabled,
+            start: time(saved.start)?,
+            end: time(saved.end)?,
+            days: [1, 2, 3, 4, 5, 6, 7].map(|day| saved.days.contains(&day)),
         })
     }
 }

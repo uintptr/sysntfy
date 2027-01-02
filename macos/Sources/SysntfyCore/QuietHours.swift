@@ -57,6 +57,18 @@ public struct QuietHours: Equatable, Sendable, Codable {
     }
 }
 
+extension QuietHours {
+    /// Swift would write this by itself, but then the days would be in another order every time,
+    /// and the Linux app writes the same file.
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(isEnabled, forKey: .isEnabled)
+        try values.encode(start, forKey: .start)
+        try values.encode(end, forKey: .end)
+        try values.encode(days.sorted(), forKey: .days)
+    }
+}
+
 /// Quiet hours that are in progress.
 public struct QuietPeriod: Equatable, Sendable {
     /// Messages from before this time are not hidden.

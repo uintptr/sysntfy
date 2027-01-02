@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use jiff::{SignedDuration, civil::Time};
 
-use crate::backend::{Config, ConfigError, QuietHours, Server, ServerId, TopicLine, VERSION};
+use crate::backend::{Config, ConfigError, QuietHours, Server, ServerId, Topic, VERSION};
 
 use super::{
     theme::{regular, semibold},
@@ -27,7 +27,7 @@ pub enum SettingsRequest {
 struct ServerForm {
     id: ServerId,
     address: String,
-    topics: Vec<TopicLine>,
+    topics: Vec<Topic>,
     token: String,
 }
 
@@ -128,7 +128,7 @@ fn show_quiet_hours(ui: &mut Ui, hours: &mut QuietHours) {
 }
 
 /// Draw one line per topic, and always at least one.
-fn show_topics(ui: &mut Ui, server: &ServerId, topics: &mut Vec<TopicLine>) {
+fn show_topics(ui: &mut Ui, server: &ServerId, topics: &mut Vec<Topic>) {
     ui.label(semibold("Topics"));
     let hint = "Turn a topic off to ignore its new messages for now. The moon sets quiet hours: new \
                 messages stay hidden until they end, except for high-priority ones.";
@@ -168,7 +168,7 @@ fn show_topics(ui: &mut Ui, server: &ServerId, topics: &mut Vec<TopicLine>) {
         ui.memory_mut(|memory| memory.request_focus(topic_field_id(server, topics.len())));
     }
     if added || topics.is_empty() {
-        topics.push(TopicLine {
+        topics.push(Topic {
             name: String::new(),
             enabled: true,
             quiet_hours: QuietHours::default(),
@@ -182,7 +182,7 @@ impl ServerForm {
         Self {
             id: server.id.clone(),
             address: server.address.clone(),
-            topics: server.topic_lines(),
+            topics: server.topics.clone(),
             token: server
                 .token
                 .as_ref()
@@ -395,7 +395,7 @@ mod tests {
     }
 
     /// Like [`press_keys`], but return the topics.
-    fn press(keys: &[Key]) -> Vec<TopicLine> {
+    fn press(keys: &[Key]) -> Vec<Topic> {
         press_keys(keys).servers.remove(0).topics
     }
 
@@ -439,7 +439,7 @@ mod tests {
         let config = form.config().unwrap();
         let ids: Vec<_> = config.servers.iter().map(|server| &server.id).collect();
         assert_eq!(ids, [&ServerId::default(), &last_server(&mut form).id]);
-        assert_eq!(config.servers.last().unwrap().topics, ["cron"]);
+        assert_eq!(config.servers.last().unwrap().topics, [line("cron")]);
     }
 
     #[test]
@@ -471,7 +471,7 @@ mod tests {
         // The focus moves from the server to the switch of the first topic.
         let topics = press(&[Key::Tab, Key::Tab, Key::Space]);
 
-        let ignored = TopicLine {
+        let ignored = Topic {
             enabled: false,
             ..line("cron")
         };
@@ -483,7 +483,7 @@ mod tests {
         // After the switch come the name and the moon of the first topic.
         let topics = press(&[Key::Tab, Key::Tab, Key::Tab, Key::Tab, Key::Space]);
 
-        let quiet = TopicLine {
+        let quiet = Topic {
             quiet_hours: QuietHours {
                 enabled: true,
                 ..QuietHours::default()

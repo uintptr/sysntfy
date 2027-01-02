@@ -357,7 +357,7 @@ mod tests {
             read: false,
         };
         let paths = Paths {
-            config: "/nonexistent/config.toml".into(),
+            config: "/nonexistent/config.json".into(),
             database: ":memory:".into(),
         };
         let session = Session::open(paths, || {}).unwrap();

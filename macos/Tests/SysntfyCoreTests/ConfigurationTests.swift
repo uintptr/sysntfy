@@ -102,6 +102,53 @@ import Testing
         }
     }
 
+    /// The Linux app has the same test with the same file, so that they can share one.
+    @Test func fileIsWrittenLikeTheLinuxAppWritesIt() async throws {
+        let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let shared = try Data(contentsOf: tests.appending(path: "config.json"))
+        try await withDirectory { directory in
+            let file = directory.appending(path: "config.json")
+            try shared.write(to: file)
+
+            let configuration = try Configuration.load(from: directory)
+            try configuration.save(to: directory)
+
+            let hours = quietHours(from: 22 * 60 + 30, to: 7 * 60 + 5, days: [1, 3, 5, 7])
+            #expect(
+                configuration.first.topics == [
+                    Topic(name: "cron", quietHours: hours), Topic(name: "builds", isEnabled: false),
+                ])
+            #expect(
+                String(decoding: try Data(contentsOf: file), as: UTF8.self)
+                    == String(decoding: shared, as: UTF8.self))
+        }
+    }
+
+    /// The file can be in a repository, with a link to it.
+    @Test func linkStaysALink() async throws {
+        try await withDirectory { directory in
+            let (app, repository) = (
+                directory.appending(path: "app"), directory.appending(path: "repository")
+            )
+            for directory in [app, repository] {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: true)
+            }
+            try Configuration().save(to: repository)
+            let link = app.appending(path: "config.json").path()
+            try FileManager.default.createSymbolicLink(
+                atPath: link, withDestinationPath: "../repository/config.json")
+            let configuration = try configuration(server: "https://a.example", topics: "b")
+
+            try configuration.save(to: app)
+
+            #expect(
+                try FileManager.default.destinationOfSymbolicLink(atPath: link)
+                    == "../repository/config.json")
+            #expect(try Configuration.load(from: repository) == configuration)
+        }
+    }
+
     @Test func fileFromBeforeThereWereQuietHoursIsRead() async throws {
         try await withDirectory { directory in
             let old = #"{"server":"https://a.example","topics":[{"name":"b","isEnabled":true}]}"#
