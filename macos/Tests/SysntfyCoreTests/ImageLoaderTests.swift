@@ -1,24 +1,7 @@
 import Foundation
-import ImageIO
 import Testing
-import UniformTypeIdentifiers
 
 @testable import SysntfyCore
-
-/// A black picture as a PNG file.
-private func png(_ width: Int, _ height: Int) throws -> Data {
-    let context = try #require(
-        CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
-    let image = try #require(context.makeImage())
-    let data = NSMutableData()
-    let file = try #require(
-        CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
-    CGImageDestinationAddImage(file, image, nil)
-    try #require(CGImageDestinationFinalize(file))
-    return data as Data
-}
 
 @Suite(.timeLimit(.minutes(1))) struct ImageLoaderTests {
     @Test(arguments: [(20, 10, 20, 10), (1600, 400, 800, 200)])

@@ -4,6 +4,7 @@
 //! the same [`run`] function.
 
 mod app;
+mod file_dialog;
 mod history;
 mod settings;
 mod textures;

@@ -15,10 +15,11 @@ mod quiet_hours;
 mod session;
 mod store;
 mod stream;
+mod topic_icons;
 
 pub use self::{
     actions::ActionStatus,
-    config::{Config, ConfigError, Server, ServerId, Topic},
+    config::{Config, ConfigError, Server, ServerId, Topic, TopicId},
     images::ImageLoader,
     message::{Message, MessageButton},
     quiet_hours::{QuietHours, QuietPeriods},
@@ -30,4 +31,5 @@ pub use self::{
     config::tests::{config, line, server},
     message::tests::sample,
     quiet_hours::tests::quiet_period,
+    session::tests::session_with_icons,
 };

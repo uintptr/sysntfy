@@ -13,7 +13,7 @@ use crate::backend::{
 use super::{
     textures::Textures,
     theme::{regular, semibold},
-    tile::{TILE_RADIUS, TILE_SIZE, topic_tile},
+    tile::{self, Tile},
     widgets::{ALERT_COLOR, ICON_BUTTON_SIZE, Icon, icon_button},
 };
 
@@ -126,15 +126,12 @@ fn show_header(ui: &mut Ui, session: &Session) -> Option<HistoryRequest> {
 /// There is no emoji if the message has an icon, so nothing is lost when the icon replaces the tile.
 fn show_picture(ui: &mut Ui, stored: &StoredMessage, emoji: Option<&str>, textures: &mut Textures) {
     let message = &stored.message;
-    let picture = match message.icon_url().and_then(|url| textures.get(url)) {
-        Some(texture) => ui.add_sized(
-            TILE_SIZE,
-            Image::new(texture)
-                .max_size(TILE_SIZE)
-                .corner_radius(TILE_RADIUS),
-        ),
-        None => topic_tile(ui, &message.topic, emoji),
+    let tile = Tile {
+        topic: &message.topic,
+        emoji,
+        size: 32.0,
     };
+    let picture = tile::show_picture(ui, message.icon_url(), &tile, textures);
     if stored.read {
         return;
     }

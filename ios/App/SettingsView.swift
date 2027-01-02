@@ -66,6 +66,7 @@ struct SettingsView: View {
         .onChange(of: focus) { old, new in
             if let old, old.server != new?.server { form.saveServer(old.server) }
         }
+        .topicIcons(for: form)
         // Swiping this screen away would not show why something was refused.
         .interactiveDismissDisabled()
     }
@@ -100,11 +101,7 @@ struct SettingsView: View {
     private func topics(of server: ServerForm) -> some View {
         @Bindable var server = server
         return Section {
-            ForEach(server.topics) { row in
-                TopicRow(topic: Binding(get: { row.topic }, set: server.update)) {
-                    server.remove(row.topic)
-                }
-            }
+            ForEach(server.topics) { TopicRow($0, of: server) }
             HStack {
                 TextField("Add a topic", text: $server.newTopic)
                     .plainText()
@@ -120,11 +117,16 @@ struct SettingsView: View {
                     """
                     Turn a topic off to ignore its new messages for now. The moon sets quiet hours: \
                     notifications then arrive without a sound, and do not light up the screen, \
-                    except for high-priority ones. Swipe a topic to the left to remove it.
+                    except for high-priority ones. Swipe a topic to the left to remove it.\
+                    \(form.hasTopicIcons ? pictureHint : "")
                     """)
             }
         }
     }
+
+    private let pictureHint = """
+         Hold the picture of a topic to change it for everyone who uses the server.
+        """
 
     private var notifications: some View {
         Section("Notifications") {

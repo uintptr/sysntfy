@@ -2,7 +2,7 @@ import Foundation
 import ImageIO
 import OSLog
 
-/// Downloads, caches, and decodes the icons and pictures of messages.
+/// Downloads, caches, and decodes the icons and pictures of messages and topics.
 ///
 /// An actor is an object that only does one thing at a time, away from the user interface.
 public actor ImageLoader {

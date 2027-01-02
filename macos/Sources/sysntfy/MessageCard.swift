@@ -55,16 +55,10 @@ struct MessageCard: View {
 
     /// The icon of the message or of its topic, with a badge while it is unread.
     private var picture: some View {
-        Group {
-            let tile = TopicTile(topic: message.topic, emoji: message.heading.emoji)
-            if let url = message.iconURL {
-                WebImage(images: session.images, url: url, maxHeight: 32) { tile }
-                    .frame(width: 32, height: 32)
-                    .clipShape(.rect(cornerRadius: 8, style: .continuous))
-            } else {
-                tile
-            }
-        }
+        TopicPicture(
+            images: session.images, url: message.iconURL, topic: message.topic,
+            emoji: message.heading.emoji, size: 32
+        )
         .overlay(alignment: .topTrailing) {
             if !stored.isRead {
                 badge.offset(x: 4, y: -4)

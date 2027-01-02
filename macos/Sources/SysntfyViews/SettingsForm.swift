@@ -10,7 +10,7 @@ import SysntfyCore
 public final class SettingsForm {
     /// One for each server, including new ones that are not saved yet.
     public private(set) var servers: [ServerForm]
-    private let session: Session
+    fileprivate let session: Session
 
     /// Start with the settings in use.
     public init(session: Session) {
@@ -23,6 +23,16 @@ public final class SettingsForm {
     public func titles(of server: ServerForm) -> (server: String, topics: String) {
         if server.isNew { return ("New Server", "Topics") }
         return servers.count > 1 ? (server.name, "Topics on \(server.name)") : ("Server", "Topics")
+    }
+
+    /// Whether the user can change the pictures of topics of at least one server.
+    public var hasTopicIcons: Bool {
+        servers.contains { $0.hasTopicIcons }
+    }
+
+    /// Free the memory used by the pictures of topics. They stay in the cache on disk.
+    public func freeImages() {
+        Task { [images = session.images] in await images.clear() }
     }
 
     /// Whether something that was typed was refused.
@@ -125,11 +135,26 @@ public final class ServerForm: Identifiable {
     public struct Row: Identifiable {
         public let id: TopicID
         public let topic: Topic
+        /// Address of its picture, if it has one.
+        let icon: URL?
     }
 
     /// The topics in use.
     public var topics: [Row] {
-        server.topics.map { Row(id: TopicID(server: id, name: $0.name), topic: $0) }
+        let (server, icons) = (server, session.topicIcons[server.address])
+        return server.topics.map {
+            Row(id: TopicID(server: id, name: $0.name), topic: $0, icon: icons?[$0.name])
+        }
+    }
+
+    /// Whether the server has pictures of topics, which the user can then change.
+    var hasTopicIcons: Bool {
+        session.topicIcons[server.address] != nil
+    }
+
+    /// Where the pictures of topics come from.
+    var images: ImageLoader {
+        session.images
     }
 
     /// Save a change to the server, if it is one.
@@ -203,6 +228,23 @@ public final class ServerForm: Identifiable {
         topicError = change { $0.topics = $0.topics.map { $0.id == topic.id ? topic : $0 } }
     }
 
+    /// Change the picture of a topic for everyone who uses the server.
+    ///
+    /// - Parameter picture: Reads the file with the new picture. Without it, the topic has none
+    ///   anymore
+    func changeIcon(of topic: TopicID, to picture: (() async throws -> Data)?) async {
+        do {
+            if let picture {
+                try await session.setIcon(of: topic, to: picture())
+            } else {
+                try await session.deleteIcon(of: topic)
+            }
+            topicError = nil
+        } catch {
+            topicError = error.localizedDescription
+        }
+    }
+
     /// Remove the server from the settings.
     ///
     /// - Returns: Whether that worked
@@ -216,6 +258,25 @@ public final class ServerForm: Identifiable {
             serverError = error.localizedDescription
             return false
         }
+    }
+}
+
+/// Gets the pictures of topics while a view is on the screen.
+///
+/// This is a type of its own, because release builds do not link when a public function returns what
+/// `task(id:)` returns: the apps then look for a symbol of SwiftUI that only this module has.
+private struct TopicIconUpdates: ViewModifier {
+    let form: SettingsForm
+
+    func body(content: Content) -> some View {
+        content.task(id: form.session.topicIconSources) { await form.session.updateTopicIcons() }
+    }
+}
+
+extension View {
+    /// Get the pictures of topics while this view is on the screen, without making anything wait.
+    public func topicIcons(for form: SettingsForm) -> some View {
+        modifier(TopicIconUpdates(form: form))
     }
 }
 

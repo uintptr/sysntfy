@@ -1,11 +1,18 @@
-//! The picture of a message that has no icon of its own.
+//! The pictures of topics and messages.
 
-use eframe::egui::{Align2, Color32, FontId, Response, Sense, Ui, Vec2};
+use eframe::egui::{Align2, Color32, CornerRadius, FontId, Image, Response, Sense, Ui, Vec2};
 
-/// Size of a tile, and of the icons that take its place.
-pub const TILE_SIZE: Vec2 = Vec2::splat(32.0);
-/// Radius of the corners of a tile.
-pub const TILE_RADIUS: u8 = 8;
+use super::textures::Textures;
+
+/// What to show for a topic or message, as long as there is no image.
+pub struct Tile<'a> {
+    /// Name of the topic.
+    pub topic: &'a str,
+    /// Emoji to show instead of the first letter of the topic.
+    pub emoji: Option<&'a str>,
+    /// Width and height, also of the image.
+    pub size: f32,
+}
 
 /// The same colors as in the macOS app, dark enough for a white letter.
 const COLORS: [Color32; 8] = [
@@ -29,18 +36,15 @@ fn color(topic: &str) -> Color32 {
     COLORS.get(index).copied().unwrap_or_default()
 }
 
-/// Draw the picture of a topic: an emoji, or else the first letter of the topic.
-///
-/// # Arguments
-///
-/// * `ui` - Where to draw
-/// * `topic` - Name of the topic
-/// * `emoji` - Emoji to show instead of the letter
-pub fn topic_tile(ui: &mut Ui, topic: &str, emoji: Option<&str>) -> Response {
-    let (tile, response) = ui.allocate_exact_size(TILE_SIZE, Sense::hover());
-    let color = color(topic);
-    let letter = || topic.chars().take(1).flat_map(char::to_uppercase).collect();
-    let (fill, text, text_color) = match emoji {
+/// Draw an emoji, or else the first letter of the topic.
+fn show_tile(ui: &mut Ui, tile: &Tile<'_>, radius: CornerRadius) -> Response {
+    let (place, response) = ui.allocate_exact_size(Vec2::splat(tile.size), Sense::hover());
+    let color = color(tile.topic);
+    let letter = || {
+        let letters = tile.topic.chars().take(1);
+        letters.flat_map(char::to_uppercase).collect()
+    };
+    let (fill, text, text_color) = match tile.emoji {
         Some(emoji) => (
             color.gamma_multiply(0.25),
             emoji.to_owned(),
@@ -48,15 +52,40 @@ pub fn topic_tile(ui: &mut Ui, topic: &str, emoji: Option<&str>) -> Response {
         ),
         None => (color, letter(), Color32::WHITE),
     };
-    ui.painter().rect_filled(tile, TILE_RADIUS, fill);
+    ui.painter().rect_filled(place, radius, fill);
     ui.painter().text(
-        tile.center(),
+        place.center(),
         Align2::CENTER_CENTER,
         text,
-        FontId::proportional(17.0),
+        FontId::proportional(tile.size * 0.53),
         text_color,
     );
     response
+}
+
+/// Draw the picture of a topic or message.
+///
+/// # Arguments
+///
+/// * `ui` - Where to draw
+/// * `url` - Address of the image, if there is one
+/// * `tile` - What to show without an image, and until it is there
+/// * `textures` - Where the image comes from
+pub fn show_picture(
+    ui: &mut Ui,
+    url: Option<&str>,
+    tile: &Tile<'_>,
+    textures: &mut Textures,
+) -> Response {
+    let radius = CornerRadius::from(tile.size / 4.0);
+    match url.and_then(|url| textures.get(url)) {
+        Some(texture) => {
+            let size = Vec2::splat(tile.size);
+            let image = Image::new(texture).max_size(size).corner_radius(radius);
+            ui.add_sized(size, image)
+        }
+        None => show_tile(ui, tile, radius),
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,12 @@
 //! The state of the program and its rules, as seen by a user interface.
 
-use std::{fmt::Display, path::PathBuf, sync::Arc, sync::mpsc::Receiver, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt::Display,
+    path::PathBuf,
+    sync::{Arc, mpsc::Receiver},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use image::RgbaImage;
@@ -9,12 +15,13 @@ use jiff::ZonedDateTime;
 use super::{
     actions::{ActionRunner, ActionStatus},
     clock,
-    config::{Config, Server, ServerId},
+    config::{Config, Server, ServerId, TopicId},
     deletions::{self, DeletionSender, Occasion, Outcome, Report},
     images::ImageLoader,
     quiet_hours::QuietPeriods,
     store::{Deletion, Store, StoredMessage, Unread, Waiting},
     stream::{self, StreamEvent},
+    topic_icons::{IconClient, IconReport, IconUrls},
 };
 
 /// Messages older than this are deleted from the history.
@@ -73,6 +80,12 @@ pub struct Session {
     /// Why a server refused the last deletion, if it did.
     failed_deletion: Option<String>,
     has_waiting_deletions: bool,
+    icon_client: IconClient,
+    /// Addresses of the pictures of topics, by the address of their server. Only our own server has
+    /// them, so others are not in here.
+    topic_icons: HashMap<String, IconUrls>,
+    /// Why the picture of a topic could not be changed, until the user interface asks.
+    topic_icon_error: Option<String>,
     /// The clock, which tests replace.
     now: fn() -> ZonedDateTime,
 }
@@ -122,6 +135,9 @@ impl Session {
             pauses: deletions::PAUSES,
             failed_deletion: None,
             has_waiting_deletions: false,
+            icon_client: IconClient::new(),
+            topic_icons: HashMap::new(),
+            topic_icon_error: None,
             now: ZonedDateTime::now,
         };
         session.subscribe()?;
@@ -255,6 +271,31 @@ impl Session {
         }
     }
 
+    /// Process what a server said about the pictures of its topics.
+    fn handle_topic_icons(&mut self, address: String, report: IconReport) {
+        let icons = match report {
+            IconReport::List(icons) => icons,
+            IconReport::Changed(topic, url) => {
+                let mut icons = self.topic_icons.remove(&address).unwrap_or_default();
+                match url {
+                    Some(url) => icons.insert(topic.name, url),
+                    None => icons.remove(&topic.name),
+                };
+                Some(icons)
+            }
+            IconReport::Failed(topic, reason) => {
+                let error = format!("The picture of {} was not changed: {reason}", topic.name);
+                self.topic_icon_error = Some(error);
+                return;
+            }
+        };
+        logged(self.store.save_topic_icons(&address, icons.as_ref()));
+        match icons {
+            Some(icons) => self.topic_icons.insert(address, icons),
+            None => self.topic_icons.remove(&address),
+        };
+    }
+
     fn loaded(&self, id: &str) -> Option<&StoredMessage> {
         self.messages.iter().find(|stored| stored.message.id == id)
     }
@@ -302,6 +343,9 @@ impl Session {
         }
         for server in caught_up {
             self.send_next_deletion(&server);
+        }
+        while let Some((address, report)) = self.icon_client.next_report() {
+            self.handle_topic_icons(address, report);
         }
         if changed {
             self.refresh();
@@ -480,7 +524,59 @@ impl Session {
         self.actions.status(&key)
     }
 
-    /// Start a thread that downloads the pictures of messages.
+    /// Bring the pictures of topics up to date: at once with the ones from the last time, and then
+    /// in the background with what each server says. Without an answer, they stay as they are.
+    pub fn update_topic_icons(&mut self) {
+        if let Some(icons) = logged(self.store.topic_icons()) {
+            self.topic_icons = icons;
+        }
+        for server in &self.config.servers {
+            if !server.topics.is_empty() {
+                self.icon_client.list(server, self.waker());
+            }
+        }
+    }
+
+    /// Whether a server has pictures of topics, which the user can then change.
+    pub fn has_topic_icons(&self, server: &ServerId) -> bool {
+        self.icons(server).is_some()
+    }
+
+    fn icons(&self, server: &ServerId) -> Option<&IconUrls> {
+        self.topic_icons.get(&self.config.server(server)?.address)
+    }
+
+    /// Address of the picture of a topic, or `None` if it has none.
+    pub fn topic_icon(&self, topic: &TopicId) -> Option<&str> {
+        self.icons(&topic.server)?
+            .get(&topic.name)
+            .map(String::as_str)
+    }
+
+    /// Change the picture of a topic in the background, for everyone who uses its server.
+    ///
+    /// # Arguments
+    ///
+    /// * `topic` - The topic. Nothing happens if its server is not in the settings anymore
+    /// * `file` - Any picture, or `None` to delete the one that the topic has
+    pub fn change_topic_icon(&mut self, topic: TopicId, file: Option<PathBuf>) {
+        let wake = self.waker();
+        if let Some(server) = self.config.server(&topic.server) {
+            self.icon_client.change(server, topic, file, wake);
+        }
+    }
+
+    /// Whether the picture of a topic is being changed right now.
+    pub fn is_changing_topic_icon(&self, topic: &TopicId) -> bool {
+        self.icon_client.is_changing(topic)
+    }
+
+    /// Why the picture of a topic could not be changed. This is only returned once.
+    pub fn take_topic_icon_error(&mut self) -> Option<String> {
+        self.topic_icon_error.take()
+    }
+
+    /// Start a thread that downloads the pictures of messages and topics.
     ///
     /// # Arguments
     ///
@@ -500,7 +596,7 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::{
         env, fs,
         io::{BufRead, BufReader, Write},
@@ -520,6 +616,7 @@ mod tests {
         },
         message::{Action, HttpAction, Message, tests::sample},
         quiet_hours::{QuietHours, tests::nights},
+        topic_icons::tests::serve as serve_icons,
     };
 
     /// A time on a Thursday morning, when [`nights`] end at 9:00.
@@ -540,6 +637,21 @@ mod tests {
             let _ = sender.send(());
         };
         (Session::open(paths, wake).unwrap(), wakes)
+    }
+
+    /// Open a session that knows the pictures of its first server, without connecting to it.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Its settings
+    /// * `icons` - Topics and the addresses of their pictures
+    pub fn session_with_icons<const N: usize>(config: Config, icons: [(&str, &str); N]) -> Session {
+        let (mut session, _wakes) = session();
+        let address = config.servers.first().unwrap().address.clone();
+        let icons = icons.map(|(topic, url)| (topic.to_owned(), url.to_owned()));
+        session.config = config;
+        session.topic_icons = [(address, icons.into())].into();
+        session
     }
 
     /// A connection that only reports some events, and that is never lost.
@@ -1117,5 +1229,88 @@ mod tests {
         let connected: Vec<_> = session.connections.iter().map(|it| &it.server).collect();
         let second = session.config.servers.last().unwrap();
         assert_eq!(connected, [&second.id]);
+    }
+
+    #[test]
+    fn pictures_of_topics_are_kept_until_the_server_has_none() {
+        let (address, requests) = serve_icons(&[
+            (
+                "200 OK",
+                r#"[{"topic":"cron","url":"https://example.com/cron.png?v=1"}]"#,
+            ),
+            ("502 Bad Gateway", ""),
+            ("404 Not Found", ""),
+        ]);
+        let (mut session, wakes) = session();
+        let server = server(&address, &[line("cron")], "");
+        let cron = TopicId {
+            server: server.id.clone(),
+            name: "cron".to_owned(),
+        };
+        // Another one without topics is not asked.
+        let unused = Server {
+            id: ServerId::unique(),
+            ..Server::default()
+        };
+        session.config = Config::new(vec![server, unused]).unwrap();
+        let url = Some("https://example.com/cron.png?v=1");
+
+        session.update_topic_icons();
+        assert_eq!(session.topic_icon(&cron), None);
+        settle(&mut session, &wakes);
+        assert_eq!(session.topic_icon(&cron), url);
+
+        // As after a restart: they come from the database, even if the server has a problem.
+        session.topic_icons.clear();
+        session.update_topic_icons();
+        assert_eq!(session.topic_icon(&cron), url);
+
+        // Only this answer is about the pictures.
+        session.update_topic_icons();
+        settle(&mut session, &wakes);
+        assert!(!session.has_topic_icons(&cron.server));
+        assert!(session.store.topic_icons().unwrap().is_empty());
+        assert_eq!(requests.join().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn changed_pictures_are_used_and_saved() {
+        let (address, requests) = serve_icons(&[("200 OK", "{}"), ("403 Forbidden", "")]);
+        let config = Config::new(vec![server(&address, &[line("cron")], "")]).unwrap();
+        let mut session = session_with_icons(
+            config,
+            [("cron", "https://a/cron"), ("builds", "https://a/builds")],
+        );
+        let topic = |name: &str| TopicId {
+            server: ServerId::default(),
+            name: name.to_owned(),
+        };
+        let wait = |session: &mut Session| {
+            while session.is_changing_topic_icon(&topic("cron")) {
+                thread::sleep(Duration::from_millis(5));
+                session.poll();
+            }
+        };
+
+        session.change_topic_icon(topic("cron"), None);
+        wait(&mut session);
+        assert_eq!(session.topic_icon(&topic("cron")), None);
+        assert_eq!(session.take_topic_icon_error(), None);
+
+        session.change_topic_icon(topic("cron"), None);
+        wait(&mut session);
+        let error = session.take_topic_icon_error().unwrap();
+        assert!(error.contains("cron") && error.contains("access denied"));
+        assert_eq!(session.take_topic_icon_error(), None);
+
+        let changed = IconReport::Changed(topic("cron"), Some("https://a/new".to_owned()));
+        session.handle_topic_icons(address, changed);
+        assert_eq!(session.topic_icon(&topic("cron")), Some("https://a/new"));
+        assert_eq!(
+            session.topic_icon(&topic("builds")),
+            Some("https://a/builds")
+        );
+        assert_eq!(session.store.topic_icons().unwrap(), session.topic_icons);
+        assert_eq!(requests.join().unwrap().len(), 2);
     }
 }

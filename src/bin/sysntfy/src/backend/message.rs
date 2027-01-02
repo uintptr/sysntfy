@@ -205,7 +205,7 @@ fn split_emoji(text: &str) -> Option<(&str, &str)> {
 ///
 /// Messages can come from anyone who knows the topic, so `file:` and custom schemes that
 /// could start local programs are refused.
-fn is_web_url(url: &str) -> bool {
+pub fn is_web_url(url: &str) -> bool {
     ["https://", "http://"].iter().any(|scheme| {
         url.get(..scheme.len())
             .is_some_and(|start| start.eq_ignore_ascii_case(scheme))

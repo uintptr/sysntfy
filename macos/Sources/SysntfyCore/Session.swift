@@ -56,7 +56,10 @@ public final class Session {
     /// Whether a deletion could not be sent yet, because its server cannot be reached. It is sent
     /// later, even if the app was closed in between.
     public private(set) var hasWaitingDeletions = false
-    /// Icons and pictures of messages.
+    /// Addresses of the pictures of topics, by the address of the server and the name of the topic.
+    /// Only our own server has them, so others are not in here. See ``updateTopicIcons()``.
+    public private(set) var topicIcons: [String: [String: URL]] = [:]
+    /// Icons and pictures of messages and topics.
     public let images: ImageLoader
     /// Called when messages were deleted or read. The iPhone app then takes their notifications off
     /// the screen.
@@ -80,6 +83,8 @@ public final class Session {
     private static let retryTime = 60
     /// Everything that a server sent before this time has arrived.
     private var lastCaughtUp: [Server.ID: Date] = [:]
+    /// When the user last changed the picture of a topic, by the address of the server.
+    private var lastIconChange: [String: ContinuousClock.Instant] = [:]
     /// How many messages to load: none while the history is not on screen.
     private var limit = 0
     private let directory: URL
@@ -292,6 +297,97 @@ public final class Session {
         self.configuration = configuration
         connect()
         refresh()
+    }
+
+    /// The servers whose pictures of topics are of interest. If this changes, for example because
+    /// one has another address, ``updateTopicIcons()`` is needed again.
+    public var topicIconSources: [Server] {
+        configuration.servers.filter { !$0.topics.isEmpty }.map {
+            var server = $0
+            server.topics = []
+            return server
+        }
+    }
+
+    /// Bring ``topicIcons`` up to date: at once with the ones from the last time, and then with what
+    /// each server says. Without an answer, they stay as they are.
+    public func updateTopicIcons() async {
+        for (address, icons) in attempt({ try store.topicIcons() }) ?? [:] {
+            show(icons, from: address)
+        }
+        // All servers at the same time, so that one that does not answer only delays its own.
+        await withTaskGroup(of: Void.self) { group in
+            for server in topicIconSources {
+                group.addTask { await self.updateTopicIcons(from: server) }
+            }
+        }
+    }
+
+    private func updateTopicIcons(from server: Server) async {
+        let start = ContinuousClock.now
+        do {
+            let icons = try await server.topicIcons()
+            // A change that the user made in the meantime may not be in this list.
+            if let change = lastIconChange[server.address], start < change { return }
+            save(icons, from: server.address)
+        } catch {
+            Self.logger.info("no list of topic icons: \(error.localizedDescription)")
+        }
+    }
+
+    private func show(_ icons: [TopicIcon]?, from address: String) {
+        let urls = icons.map { icons in
+            Dictionary(
+                icons.compactMap { icon in webURL(icon.url).map { (icon.topic, $0) } },
+                uniquingKeysWith: { first, _ in first })
+        }
+        // Otherwise, SwiftUI would draw everything again.
+        if topicIcons[address] != urls {
+            topicIcons[address] = urls
+        }
+    }
+
+    private func save(_ icons: [TopicIcon]?, from address: String) {
+        attempt { try store.saveTopicIcons(icons, from: address) }
+        show(icons, from: address)
+    }
+
+    /// Set the picture of a topic for everyone who uses its server.
+    ///
+    /// - Parameters:
+    ///   - topic: The topic
+    ///   - file: Any picture. The server gets a small square one
+    public func setIcon(of topic: TopicID, to file: Data) async throws {
+        try await changeIcon(of: topic) { server in
+            // Away from the main thread, because a photo can take a moment.
+            let picture = try await Task.detached { try topicPicture(from: file) }.value
+            return try await server.setIcon(of: topic.name, to: picture)
+        }
+    }
+
+    /// Delete the picture of a topic for everyone who uses its server.
+    public func deleteIcon(of topic: TopicID) async throws {
+        try await changeIcon(of: topic) {
+            try await $0.deleteIcon(of: topic.name)
+            return nil
+        }
+    }
+
+    /// Change the picture of a topic. ``finish()`` waits for it.
+    ///
+    /// - Parameter change: Tells the server, and returns the new picture if there is one
+    private func changeIcon(
+        of topic: TopicID, _ change: @escaping @MainActor (Server) async throws -> TopicIcon?
+    ) async throws {
+        let request = Task {
+            guard let server = configuration.server(topic.server) else { return }
+            let icon = try await change(server)
+            lastIconChange[server.address] = .now
+            let others = try store.topicIcons()[server.address]?.filter { $0.topic != topic.name }
+            save((others ?? []) + (icon.map { [$0] } ?? []), from: server.address)
+        }
+        perform { _ = await request.result }
+        try await request.value
     }
 
     /// Whether ``loadOlder()`` may find more messages.

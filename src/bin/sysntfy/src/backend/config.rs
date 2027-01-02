@@ -292,6 +292,12 @@ impl Config {
         self.servers.iter().find(|server| server.id == *id)
     }
 
+    /// Whether a topic is in the settings.
+    pub fn has_topic(&self, topic: &TopicId) -> bool {
+        self.server(&topic.server)
+            .is_some_and(|server| server.topics.iter().any(|known| known.name == topic.name))
+    }
+
     /// The quiet hours in progress at a time, by topic.
     pub fn quiet_periods(&self, now: &ZonedDateTime) -> QuietPeriods {
         let topics = self.servers.iter().flat_map(|server| {

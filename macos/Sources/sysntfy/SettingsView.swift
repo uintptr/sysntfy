@@ -23,6 +23,7 @@ struct SettingsView: View {
         // Leave room for the title bar.
         FittingHeight(max: (NSScreen.main?.visibleFrame.height ?? 800) - 40) { sections }
             .frame(width: 580)
+            .topicIcons(for: form)
             // Leaving both fields of a server is enough to save them, as in the settings of macOS.
             // Only together, because a new token may be for the address that is typed next, and must
             // not be sent to the old one.
@@ -70,11 +71,7 @@ struct SettingsView: View {
     private func topics(of server: ServerForm) -> some View {
         @Bindable var server = server
         return Section {
-            ForEach(server.topics) { row in
-                TopicRow(topic: Binding(get: { row.topic }, set: server.update)) {
-                    server.remove(row.topic)
-                }
-            }
+            ForEach(server.topics) { TopicRow($0, of: server) }
             HStack {
                 TextField("New topic", text: $server.newTopic, prompt: Text("Add a topic"))
                     .labelsHidden()
@@ -89,7 +86,8 @@ struct SettingsView: View {
                 Text(
                     """
                     Turn a topic off to ignore its new messages for now. The moon sets quiet hours: \
-                    new messages stay hidden until they end, except for high-priority ones.
+                    new messages stay hidden until they end, except for high-priority ones.\
+                    \(form.hasTopicIcons ? pictureHint : "")
                     """
                 )
                 .font(.subheadline)
@@ -99,6 +97,10 @@ struct SettingsView: View {
             }
         }
     }
+
+    private let pictureHint = """
+         Right-click the picture of a topic to change it for everyone who uses the server.
+        """
 
     @ViewBuilder private func message(_ error: String?) -> some View {
         if let error {

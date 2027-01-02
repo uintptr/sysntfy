@@ -1,6 +1,10 @@
 //! Local message history and image cache, kept in SQLite.
 
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    time::Duration,
+};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
@@ -9,6 +13,7 @@ use super::{
     config::{ServerId, TopicId},
     message::{Message, URGENT_PRIORITY},
     quiet_hours::QuietPeriods,
+    topic_icons::{IconUrls, TopicIcon},
 };
 
 /// How long another thread's write may delay ours before it is an error.
@@ -33,6 +38,10 @@ const SCHEMA: &str = "
         saved    INTEGER NOT NULL,
         failed   INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (server, topic, sequence)
+    );
+    CREATE TABLE IF NOT EXISTS topic_icons (
+        address TEXT PRIMARY KEY,
+        icons   TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS images (
         url   TEXT    PRIMARY KEY,
@@ -484,6 +493,65 @@ impl Store {
         self.connection
             .execute("DELETE FROM images WHERE saved < ?", [cutoff])?;
         Ok(())
+    }
+
+    /// Keep the list of the pictures of topics.
+    ///
+    /// # Arguments
+    ///
+    /// * `address` - Address of the server. With another address, it may be another server, whose
+    ///   topics have other pictures
+    /// * `icons` - The list, or `None` if the server has no pictures of topics
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError` if the list cannot be written.
+    pub fn save_topic_icons<S>(
+        &self,
+        address: S,
+        icons: Option<&IconUrls>,
+    ) -> Result<(), StoreError>
+    where
+        S: AsRef<str>,
+    {
+        let address = address.as_ref();
+        let Some(icons) = icons else {
+            self.connection
+                .execute("DELETE FROM topic_icons WHERE address = ?", [address])?;
+            return Ok(());
+        };
+        // In the format of the server, as in the macOS app.
+        let icons: Vec<_> = icons
+            .iter()
+            .map(|(topic, url)| TopicIcon {
+                topic: topic.clone(),
+                url: url.clone(),
+            })
+            .collect();
+        self.connection.execute(
+            "INSERT OR REPLACE INTO topic_icons (address, icons) VALUES (?, ?)",
+            [address, &serde_json::to_string(&icons)?],
+        )?;
+        Ok(())
+    }
+
+    /// Load the lists of the pictures of topics, by the address of their server.
+    ///
+    /// # Errors
+    ///
+    /// Returns `StoreError` if the query fails or a list is corrupt.
+    pub fn topic_icons(&self) -> Result<HashMap<String, IconUrls>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT address, icons FROM topic_icons")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (address, icons) = row?;
+            let icons: Vec<TopicIcon> = serde_json::from_str(&icons)?;
+            let urls = icons.into_iter().map(|icon| (icon.topic, icon.url));
+            Ok((address, urls.collect()))
+        })
+        .collect()
     }
 
     /// Look up the encoded bytes of a cached image.

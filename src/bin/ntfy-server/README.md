@@ -221,7 +221,8 @@ Choose a folder for them in `server.yml`, and restart the server, which creates 
 topic-icon-dir: "/data/icons"
 ```
 
-Then set the pictures with [`ntfy`](../../../README.md#ntfy-command-line), or with any other program:
+Then set the pictures in the [settings of the apps](../../../README.md#pictures), with
+[`ntfy`](../../../README.md#ntfy-command-line), or with any other program:
 
 | Command | Request |
 |---|---|

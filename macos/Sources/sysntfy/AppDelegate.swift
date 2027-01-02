@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        settings?.form.freeImages()
         // The next window starts with the settings in use, not with what was typed in this one.
         settings = nil
     }

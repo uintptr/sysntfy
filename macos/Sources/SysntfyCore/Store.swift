@@ -85,6 +85,10 @@ final class Store {
             time     INTEGER NOT NULL,
             PRIMARY KEY (server, topic, sequence)
         );
+        CREATE TABLE IF NOT EXISTS topic_icons (
+            address TEXT PRIMARY KEY,
+            icons   TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS images (
             url   TEXT    PRIMARY KEY,
             saved INTEGER NOT NULL,
@@ -542,6 +546,31 @@ final class Store {
         try run("DELETE FROM deletions WHERE saved < ?", [.integer(cutoff)])
         try run("DELETE FROM deleted_early WHERE time < ?", [.integer(cutoff)])
         try run("DELETE FROM images WHERE saved < ?", [.integer(cutoff)])
+    }
+
+    /// Keep the list of the pictures of topics, as the server sent it.
+    ///
+    /// - Parameters:
+    ///   - icons: The list, or `nil` if the server has no pictures of topics
+    ///   - address: Address of the server. With another address, it may be another server, whose
+    ///     topics have other pictures
+    func saveTopicIcons(_ icons: [TopicIcon]?, from address: String) throws {
+        guard let icons else {
+            return try run("DELETE FROM topic_icons WHERE address = ?", [.text(address)])
+        }
+        let json = String(decoding: try JSONEncoder().encode(icons), as: UTF8.self)
+        try run(
+            "INSERT OR REPLACE INTO topic_icons (address, icons) VALUES (?, ?)",
+            [.text(address), .text(json)])
+    }
+
+    /// Load the lists of the pictures of topics, by the address of their server.
+    func topicIcons() throws -> [String: [TopicIcon]] {
+        let decoder = JSONDecoder()
+        let lists = try run("SELECT address, icons FROM topic_icons") {
+            ($0.text(0), try decoder.decode([TopicIcon].self, from: $0.data(1)))
+        }
+        return Dictionary(uniqueKeysWithValues: lists)
     }
 
     /// Look up the downloaded file of a cached image.

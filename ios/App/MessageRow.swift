@@ -12,7 +12,9 @@ struct MessageRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            picture
+            TopicPicture(
+                images: session.images, url: message.iconURL, topic: message.topic,
+                emoji: message.heading.emoji, size: 36)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(message.heading.title).font(.headline)
@@ -49,17 +51,6 @@ struct MessageRow: View {
         }
         .contentShape(.rect)
         .onTapGesture(perform: markRead)
-    }
-
-    @ViewBuilder private var picture: some View {
-        let tile = TopicTile(topic: message.topic, emoji: message.heading.emoji, size: 36)
-        if let url = message.iconURL {
-            WebImage(images: session.images, url: url, maxHeight: 36) { tile }
-                .frame(width: 36, height: 36)
-                .clipShape(.rect(cornerRadius: 9, style: .continuous))
-        } else {
-            tile
-        }
     }
 
     /// The topic, unless the title already says it, and the labels.

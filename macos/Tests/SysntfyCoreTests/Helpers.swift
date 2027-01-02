@@ -1,5 +1,8 @@
 import Foundation
+import ImageIO
 import Network
+import Testing
+import UniformTypeIdentifiers
 import os
 
 @testable import SysntfyCore
@@ -116,10 +119,11 @@ final class LocalServer: Sendable {
 
     /// - Parameters:
     ///   - delay: Seconds between a request and its reply
+    ///   - delayed: How the requests with this delay start. Without it, all of them have it
     ///   - failures: How many requests fail before the first reply
     init(
         reply: String, body: Data = Data(), after: AfterReply = .close, delay: TimeInterval = 0,
-        failures: Int = 0
+        delayed: String = "", failures: Int = 0
     ) async throws {
         let failures = OSAllocatedUnfairLock(initialState: failures)
         let listener = try NWListener(using: .tcp, on: .any)
@@ -133,7 +137,8 @@ final class LocalServer: Sendable {
                     return left >= 0
                 }
                 if fails { return connection.cancel() }
-                DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+                let pause = request.starts(with: delayed) ? delay : 0
+                DispatchQueue.global().asyncAfter(deadline: .now() + pause) {
                     connection.send(
                         content: Data(reply.utf8) + body, isComplete: after == .close,
                         completion: .contentProcessed { _ in
@@ -196,4 +201,19 @@ extension AsyncSequence {
         }
         return elements
     }
+}
+
+/// A black picture as a PNG file.
+func png(_ width: Int, _ height: Int) throws -> Data {
+    let context = try #require(
+        CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+    let image = try #require(context.makeImage())
+    let data = NSMutableData()
+    let file = try #require(
+        CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(file, image, nil)
+    try #require(CGImageDestinationFinalize(file))
+    return data as Data
 }

@@ -4,28 +4,31 @@ import SysntfyCore
 /// A topic in the settings, with its quiet hours below its name if it has any.
 public struct TopicRow: View {
     @Binding private var topic: Topic
-    private let remove: () -> Void
+    private let server: ServerForm
+    private let row: ServerForm.Row
 
     /// - Parameters:
-    ///   - topic: The topic, which the controls change
-    ///   - remove: Unsubscribe from the topic
-    public init(topic: Binding<Topic>, remove: @escaping () -> Void) {
-        _topic = topic
-        self.remove = remove
+    ///   - row: The topic
+    ///   - server: Its server, which the controls change
+    public init(_ row: ServerForm.Row, of server: ServerForm) {
+        (self.row, self.server) = (row, server)
+        _topic = Binding(get: { row.topic }, set: server.update)
+    }
+
+    private func remove() {
+        server.remove(topic)
     }
 
     #if os(macOS)
-        private static let tileSize: CGFloat = 20
+        private static let pictureSize: CGFloat = 20
     #else
-        private static let tileSize: CGFloat = 28
+        private static let pictureSize: CGFloat = 28
     #endif
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                TopicTile(topic: topic.name, size: Self.tileSize)
-                    .opacity(topic.isEnabled ? 1 : 0.4)
-                Text(topic.name).foregroundStyle(topic.isEnabled ? .primary : .secondary)
+                TopicHeading(server: server, row: row, pictureSize: Self.pictureSize)
                 Spacer()
                 Toggle("Quiet Hours", systemImage: "moon", isOn: $topic.quietHours.isEnabled)
                     .symbolVariant(topic.quietHours.isEnabled ? .fill : .none)
@@ -51,7 +54,7 @@ public struct TopicRow: View {
                         Spacer()
                         days
                     }
-                    .padding(.leading, Self.tileSize + 8)
+                    .padding(.leading, Self.pictureSize + 8)
                     VStack(alignment: .leading) {
                         HStack { times }
                         days

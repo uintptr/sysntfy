@@ -19,8 +19,9 @@ use crate::{
 };
 
 use super::{
+    file_dialog::PictureDialog,
     history::{self, HistoryRequest},
-    settings::{SettingsForm, SettingsRequest},
+    settings::{Pictures, SettingsForm, SettingsRequest},
     textures::Textures,
     theme,
 };
@@ -62,6 +63,7 @@ pub struct App {
     dock_events: Receiver<DockEvent>,
     textures: Textures,
     form: SettingsForm,
+    picture_dialog: PictureDialog,
     page: Page,
     window: WindowState,
     quitting: bool,
@@ -154,6 +156,7 @@ impl App {
         let app = Self {
             textures: Textures::new(&session)?,
             form: SettingsForm::new(session.config()),
+            picture_dialog: PictureDialog::new(),
             session,
             dock,
             dock_events,
@@ -177,8 +180,15 @@ impl App {
         }
     }
 
-    fn show_window(&mut self, ctx: &Context, page: Page, anchor: Anchor) {
+    fn open_page(&mut self, page: Page) {
         self.page = page;
+        if page == Page::Settings {
+            self.session.update_topic_icons();
+        }
+    }
+
+    fn show_window(&mut self, ctx: &Context, page: Page, anchor: Anchor) {
+        self.open_page(page);
         self.window = WindowState::Visible {
             since: Instant::now(),
             focused: false,
@@ -244,7 +254,7 @@ impl App {
             }
             HistoryRequest::Send { id, index } => self.session.answer(id, index),
             HistoryRequest::ShowOlder => self.session.load_older(),
-            HistoryRequest::OpenSettings => self.page = Page::Settings,
+            HistoryRequest::OpenSettings => self.open_page(Page::Settings),
         }
         self.update_dock();
     }
@@ -260,12 +270,41 @@ impl App {
                 self.update_dock();
             }
             SettingsRequest::Cancel => self.hide_window(ctx),
+            SettingsRequest::ChoosePicture(topic) => {
+                let wake = ctx.clone();
+                let opened = self
+                    .picture_dialog
+                    .open(topic, move || wake.request_repaint());
+                if let Err(error) = opened {
+                    self.form.set_error(error.to_string());
+                }
+                // What was typed stays.
+                return;
+            }
+            SettingsRequest::RemovePicture(topic) => {
+                self.session.change_topic_icon(topic, None);
+                return;
+            }
             SettingsRequest::Quit => {
                 self.quit(ctx);
                 return;
             }
         }
         self.form = SettingsForm::new(self.session.config());
+    }
+
+    /// Use the picture that the user chose for a topic, and show why one was refused.
+    fn handle_pictures(&mut self) {
+        if let Some((topic, choice)) = self.picture_dialog.closed() {
+            match choice {
+                Ok(Some(file)) => self.session.change_topic_icon(topic, Some(file)),
+                Ok(None) => {}
+                Err(error) => self.form.set_error(error.to_string()),
+            }
+        }
+        if let Some(error) = self.session.take_topic_icon_error() {
+            self.form.set_error(error);
+        }
     }
 
     /// Obtain the focus for a new window, hide it on Escape, and hide the history when the user
@@ -313,6 +352,7 @@ impl eframe::App for App {
             self.hide_window(ctx);
         }
         self.session.poll();
+        self.handle_pictures();
         self.update_dock();
         self.handle_dock(ctx);
     }
@@ -342,7 +382,12 @@ impl eframe::App for App {
                     }
                 }
                 Page::Settings => {
-                    if let Some(request) = self.form.show(ui) {
+                    let pictures = Pictures {
+                        session: &self.session,
+                        textures: &mut self.textures,
+                        is_choosing: self.picture_dialog.is_open(),
+                    };
+                    if let Some(request) = self.form.show(ui, pictures) {
                         self.handle_settings(&ctx, request);
                     }
                 }

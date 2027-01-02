@@ -157,15 +157,19 @@ On macOS, the settings and notifications are stored in `~/Library/Application Su
 
 ### Pictures
 
-On [our own server](src/bin/ntfy-server/README.md#pictures-of-topics), each topic can have a picture. Set it
-with [`ntfy icon`](#ntfy-command-line):
+On [our own server](src/bin/ntfy-server/README.md#pictures-of-topics), each topic can have a picture, which
+the settings show next to its name. To set, change or remove it, right-click it there. On the iPhone, hold it
+instead. Any picture works, also a photo: the app makes a small square one from its middle. On Linux, this
+needs `zenity` or `kdialog`, which show the window to choose a file.
+
+[`ntfy icon`](#ntfy-command-line) does the same on the command line:
 
 ```sh
 ntfy icon set builds hammer.png
 ```
 
-All new messages of the topic then have it, in the lists on all devices, and in the notifications on the
-iPhone in place of the app's icon.
+The picture is for everyone who uses the server. All new messages of the topic have it, in the lists on all
+devices, and in the notifications on the iPhone in place of the app's icon.
 
 A message can also bring an icon of its own, which then counts instead, and works with any server:
 

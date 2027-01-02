@@ -1,4 +1,4 @@
-//! Pictures of messages, ready to be drawn.
+//! Pictures of messages and topics, ready to be drawn.
 
 use std::collections::HashMap;
 
