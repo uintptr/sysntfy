@@ -73,7 +73,7 @@ extension Store {
 
     func insert(_ message: Message) throws { try insert(message, from: first) }
     func discard(_ message: Message) throws { try discard(message, from: first) }
-    func delete(_ message: Message) throws { try delete(message, from: first) }
+    func delete(_ message: Message) throws { try delete(Deletion(message, from: first)) }
     func latestID() throws -> String? { try latestID(from: first) }
 
     func apply(deletion: Message) throws -> Bool { try apply(deletion: deletion, from: first) }

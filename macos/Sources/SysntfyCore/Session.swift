@@ -336,9 +336,12 @@ public final class Session {
     ///
     /// If only the notification about a message arrived so far, it stays in the list, unless its
     /// server would have delivered the message by now. And if only the notification says that a
-    /// message was deleted, it is not counted, although it is still here.
+    /// message was deleted, it is not counted, although it is still here. Neither are the older
+    /// updates of a message that was deleted in its notification.
     func update(_ list: inout Badge.List) {
         attempt {
+            let early = try store.deletedEarly()
+            list.remove(early)
             let missing = try store.missing(from: list.unread.keys)
             let late = list.unread.filter { id, entry in
                 guard missing.contains(id), let (server, _) = configuration.source(entry.topic)
@@ -353,6 +356,7 @@ public final class Session {
                 )
             }
             let deleted = Set(here.map(\.1).filter(list.isRemoved).map(\.notificationID))
+                .union(early.map(\.notificationID))
             list.unread = late.merging(here.filter { !list.isRemoved($0.1) }) { _, new in new }
             list.removed = list.removed.filter { deleted.contains($0.key) }
             // The server lets Apple try for 12 hours to deliver a notification.
@@ -368,29 +372,69 @@ public final class Session {
     public func delete(_ id: String) {
         guard let stored = loaded(id) else { return }
         let message = stored.message
-        failedDeletion = nil
-        if configuration.server(stored.server) != nil {
-            let deletion = Deletion(message, from: stored.server)
-            let start = time
-            attempt { try store.remember(deletion, at: start) }
-            if sending[deletion] != nil {
-                sending[deletion] = true
-            }
-            perform { [self] in
-                for pause in deletionRetries {
-                    guard await send(deletion) else { return }
-                    try? await Task.sleep(for: pause)
-                    // If it is too late, this waits for the connection, which first gets what was
-                    // missed.
-                    guard isWaiting(deletion), time - start < Self.retryTime else { return }
-                }
-                _ = await send(deletion)
-            }
-        }
-        attempt { try store.delete(message, from: stored.server) }
+        let deletion = Deletion(message, from: stored.server)
+        deleteHere(deletion)
+        startSending(deletion)
         // The clock of the server, which set the time of the message, can be ahead of this one.
         remove([Removal(message, deletedAt: max(time, message.time))])
         refresh()
+    }
+
+    /// Delete the message of a notification, as in ``delete(_:)``. It may not have arrived yet.
+    ///
+    /// iOS has already taken the notification away. If its topic is not in the settings anymore, or
+    /// the address of the server has changed since, this only deletes a message that is loaded.
+    ///
+    /// During a ``pause()``, the server gets this after ``resume()``. There may be a newer update of
+    /// the message, whose notification is late. It arrives first then, and ends the deletion.
+    ///
+    /// - Parameters:
+    ///   - payload: What the server added to the notification
+    ///   - sequence: The ``Message/sequence`` of the message, which is not in the payload
+    public func delete(_ payload: PushPayload, sequence: String) {
+        guard let id = payload.messageID else { return }
+        guard let (server, topic) = configuration.source(payload.topicHash) else {
+            return delete(id)
+        }
+        let deletion = Deletion(server: server.id, topic: topic.name, sequence: sequence)
+        attempt {
+            // The number on the icon does not count messages that were read early.
+            try store.markRead(id: id, at: time)
+            try store.deleteEarly(deletion, until: payload.time)
+        }
+        deleteHere(deletion)
+        if isPaused {
+            attempt { try store.markFailed(deletion) }
+        } else {
+            startSending(deletion)
+        }
+        refresh()
+    }
+
+    /// Delete a message and its other updates, and remember that the server has to be told.
+    private func deleteHere(_ deletion: Deletion) {
+        failedDeletion = nil
+        attempt { try store.delete(deletion) }
+        guard configuration.server(deletion.server) != nil else { return }
+        attempt { try store.remember(deletion, at: time) }
+        if sending[deletion] != nil {
+            sending[deletion] = true
+        }
+    }
+
+    /// Tell the server about a deletion in the background, with a few attempts.
+    private func startSending(_ deletion: Deletion) {
+        let start = time
+        perform { [self] in
+            for pause in deletionRetries {
+                guard await send(deletion) else { return }
+                try? await Task.sleep(for: pause)
+                // If it is too late, this waits for the connection, which first gets what was
+                // missed.
+                guard isWaiting(deletion), time - start < Self.retryTime else { return }
+            }
+            _ = await send(deletion)
+        }
     }
 
     /// Whether a deletion still has to be sent. A newer update of its message ends that.

@@ -51,10 +51,8 @@ final class NotificationService: UNNotificationServiceExtension {
                 Self.logger.error("no message: \(error.localizedDescription)")
             }
             if let message {
-                var category: String?
-                if let question = message.question, question.isOpen(at: .now) {
-                    category = await QuestionCategories.add(question)
-                }
+                let question = message.question.flatMap { $0.isOpen(at: .now) ? $0 : nil }
+                let category = await NotificationCategories.add(for: question)
                 // Before the icon, for which there may not be enough time.
                 notification.add(message, category: category)
             }
@@ -131,14 +129,15 @@ private final class PendingNotification: Sendable {
     /// - Parameters:
     ///   - message: The message
     ///   - category: Decides which buttons the notification has
-    func add(_ message: Message, category: String?) {
+    func add(_ message: Message, category: String) {
         state.withLockUnchecked { state in
             guard let content = state?.content else { return }
             let (emoji, title) = message.heading
             content.title = [emoji, title].compactMap(\.self).joined(separator: " ")
             content.body = message.text
-            content.categoryIdentifier = category ?? ""
+            content.categoryIdentifier = category
             content.userInfo[NotificationKey.link] = message.link?.absoluteString
+            content.userInfo[NotificationKey.sequence] = message.sequence
         }
     }
 

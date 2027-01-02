@@ -18,12 +18,12 @@ struct HistoryView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(session.messages) { stored in
+                    let delete = Button("Delete", systemImage: "trash", role: .destructive) {
+                        session.delete(stored.id)
+                    }
                     MessageRow(session: session, stored: stored)
-                        .swipeActions {
-                            Button("Delete", systemImage: "trash", role: .destructive) {
-                                session.delete(stored.id)
-                            }
-                        }
+                        .swipeActions { delete }
+                        .contextMenu { delete }
                 }
                 if session.hasOlder {
                     Button("Show Older Messages", action: session.loadOlder)

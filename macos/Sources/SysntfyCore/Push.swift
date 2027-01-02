@@ -8,10 +8,14 @@ private func hash(_ text: String) -> String {
     SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
+private func notificationID(topic: String, sequence: String) -> String {
+    hash("\(topic)/\(sequence)")
+}
+
 extension Message {
     /// Identifier of the notification about this message. All its updates have the same one.
     public var notificationID: String {
-        hash("\(topic)/\(sequence)")
+        SysntfyCore.notificationID(topic: topic, sequence: sequence)
     }
 }
 
@@ -34,6 +38,15 @@ public struct Removal: Equatable, Sendable {
     init(_ message: Message, deletedAt time: Int? = nil) {
         notificationID = message.notificationID
         self.time = time ?? message.time
+    }
+
+    /// - Parameters:
+    ///   - deletion: What was deleted
+    ///   - time: Publication time of its last update that is gone
+    init(_ deletion: Deletion, until time: Int) {
+        notificationID = SysntfyCore.notificationID(
+            topic: deletion.topic, sequence: deletion.sequence)
+        self.time = time
     }
 
     /// Find out which notifications have to go away.

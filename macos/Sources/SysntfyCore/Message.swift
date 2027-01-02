@@ -145,7 +145,7 @@ extension Message {
     }
 
     /// Identifier that the server uses to update or delete the notification.
-    var sequence: String {
+    public var sequence: String {
         sequenceID ?? id
     }
 

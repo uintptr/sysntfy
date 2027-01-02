@@ -115,6 +115,32 @@ private func topic(_ name: String, on server: Server.ID = "") -> TopicID {
         #expect(try store.unread().count == 2)
     }
 
+    @Test func earlyDeletionsExpire() throws {
+        let store = try store()
+        for (id, time) in [("old", 10), ("new", 20)] {
+            try store.deleteEarly(Deletion(sample(id), from: Configuration().first.id), until: time)
+        }
+
+        try store.prune(before: 20)
+        for (id, time) in [("old", 10), ("new", 20)] {
+            try store.insert(sample(id, time: time))
+        }
+
+        #expect(try store.ids() == ["old"])
+    }
+
+    /// The notification of an older update can arrive, and be deleted, after the one of a newer one.
+    @Test func earlyDeletionOfAnOlderUpdateDoesNotBringTheNewerOneBack() throws {
+        let store = try store()
+        let deletion = Deletion(sample("a"), from: Configuration().first.id)
+        try store.deleteEarly(deletion, until: 20)
+        try store.deleteEarly(deletion, until: 10)
+
+        try store.insert(sample("a", time: 20))
+
+        #expect(try store.ids() == [])
+    }
+
     @Test func doneMessagesAreTheReadAndDeletedOnes() throws {
         let store = try Store(path: ":memory:")
         for (id, time) in [("old", 1), ("read", 5), ("deleted", 5), ("unread", 5)] {

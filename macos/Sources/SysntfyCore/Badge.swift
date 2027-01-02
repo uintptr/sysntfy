@@ -20,11 +20,21 @@ public struct Badge: Sendable {
         /// The unread messages, by identifier.
         var unread: [String: Entry] = [:]
         /// Notifications that the server took away, and when their messages were deleted. The app
-        /// only finds out about that from its own connection, which can be much later.
+        /// only finds out about that from its own connection, which can be much later. Also the ones
+        /// whose message the user deleted in them, with its publication time.
         var removed: [String: Int] = [:]
         /// Messages that were lately read or deleted in the app. Their notifications can still
         /// arrive. It is `nil` in a file from before there was this.
         var done: Set<String>?
+
+        /// Remember what was removed, and do not count it anymore.
+        mutating func remove(_ removals: [Removal]) {
+            for removal in removals {
+                let id = removal.notificationID
+                removed[id] = max(removal.time, removed[id] ?? 0)
+            }
+            unread = unread.filter { !isRemoved($0.value) }
+        }
 
         func isRemoved(_ entry: Entry) -> Bool {
             removed[entry.notificationID].map { entry.time <= $0 } ?? false
@@ -50,11 +60,7 @@ public struct Badge: Sendable {
     /// - Returns: The new number, or `nil` if the list cannot be used
     public func receive(_ payload: PushPayload, notificationID: String? = nil) -> Int? {
         update { list in
-            for removal in payload.removals {
-                let id = removal.notificationID
-                list.removed[id] = max(removal.time, list.removed[id] ?? 0)
-            }
-            list.unread = list.unread.filter { !list.isRemoved($0.value) }
+            list.remove(payload.removals)
             if let (id, entry) = Self.entry(payload, notificationID), !list.isDone(id, entry) {
                 list.unread[id] = entry
             }

@@ -178,9 +178,12 @@ The notification on the iPhone shows it if it is a PNG or JPEG file of at most 1
 ### Deleting
 
 The trash can deletes a notification from this device, and asks the server to delete it from your other
-ones: computers and iPhones with sysntfy, and the ntfy apps for Android and the web. On the iPhone, swipe
-the notification to the left in the list. ntfy's own app for iPhone does not support this yet. A computer
-that is off deletes it later, as long as the server still has the request, which is 12 hours by default.
+ones: computers and iPhones with sysntfy, and the ntfy apps for Android and the web. ntfy's own app for
+iPhone does not support this yet. A computer that is off deletes it later, as long as the server still has
+the request, which is 12 hours by default.
+
+On the iPhone, hold the notification and choose "Delete", for example on the lock screen, where this needs
+Face ID or the passcode. In the app, hold the message, or swipe it to the left.
 
 If the server cannot be reached, for example while a phone changes from Wi-Fi to the mobile network, the
 deletion is tried again a few times, and then whenever the connection to the server works again. This also

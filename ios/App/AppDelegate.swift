@@ -5,8 +5,8 @@ import UserNotifications
 
 /// What iOS tells the app about notifications.
 ///
-/// iOS also starts the app in the background, when the user answers a question in a notification.
-/// Nothing is on the screen then, and the app only sends the answer.
+/// iOS also starts the app in the background, when the user answers a question in a notification, or
+/// deletes its message. Nothing is on the screen then, and the app only sends that.
 @MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate {
     let model = AppModel()
@@ -68,6 +68,12 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
         let payload = PushPayload(request.content.userInfo)
         // iOS opens the app, and the question is in the list.
         if response.opensQuestion { return done() }
+        if response.deletes {
+            if let sequence = request.content.userInfo[NotificationKey.sequence] as? String {
+                model.delete(payload, sequence: sequence)
+            }
+            return done()
+        }
         guard let answer = Answer(response) else {
             let link = request.content.userInfo[NotificationKey.link] as? String
             model.open(message: payload.messageID, link: link.flatMap { URL(string: $0) })

@@ -66,17 +66,31 @@ final class AppModel {
     /// Ask iOS not to stop the app before everything is sent, if the user leaves it right after a
     /// change.
     private func finishInBackground() {
+        runInBackground { [self] in
+            await session?.finish()
+            await registration.finish()
+            await badge?.value
+        }
+    }
+
+    /// Ask iOS not to stop the app before something is done. It is cancelled if it takes too long.
+    private func runInBackground(_ operation: @escaping @MainActor () async -> Void) {
         var task = UIBackgroundTaskIdentifier.invalid
         func end() {
             planDeletions()
             UIApplication.shared.endBackgroundTask(task)
             task = .invalid
         }
-        task = UIApplication.shared.beginBackgroundTask(expirationHandler: end)
-        Task {
-            await session?.finish()
-            await registration.finish()
-            await badge?.value
+        let work = Task {
+            await operation()
+            end()
+        }
+        task = UIApplication.shared.beginBackgroundTask { [self] in
+            work.cancel()
+            if !isActive {
+                // iOS would break the connection of `sendDeletions()`.
+                session?.pause(wasOnScreen: false)
+            }
             end()
         }
     }
@@ -188,6 +202,24 @@ final class AppModel {
         updateBadge()
         await badge?.value
         return error
+    }
+
+    /// The user deleted a message in its notification. This is sent in the background.
+    ///
+    /// - Parameters:
+    ///   - payload: What the server added to the notification
+    ///   - sequence: What the server needs to delete the message
+    func delete(_ payload: PushPayload, sequence: String) {
+        if session == nil {
+            open()
+        }
+        session?.delete(payload, sequence: sequence)
+        updateBadge()
+        if isActive {
+            finishInBackground()
+        } else {
+            runInBackground(sendDeletions)
+        }
     }
 
     /// Wait until everything that the user did is sent, or has failed.

@@ -47,7 +47,8 @@ struct StoreError: LocalizedError {
     var errorDescription: String? { "history database error: \(reason)" }
 }
 
-/// Local message history and image cache, kept in SQLite. The Rust app uses the same format.
+/// Local message history and image cache, kept in SQLite. The Rust app uses the same format, but
+/// without `deleted_early`, which only the iPhone app needs.
 ///
 /// It is not `Sendable`: the compiler refuses to share one between threads. A second thread opens
 /// its own.
@@ -75,6 +76,13 @@ final class Store {
             sequence TEXT    NOT NULL,
             saved    INTEGER NOT NULL,
             failed   INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (server, topic, sequence)
+        );
+        CREATE TABLE IF NOT EXISTS deleted_early (
+            server   TEXT    NOT NULL,
+            topic    TEXT    NOT NULL,
+            sequence TEXT    NOT NULL,
+            time     INTEGER NOT NULL,
             PRIMARY KEY (server, topic, sequence)
         );
         CREATE TABLE IF NOT EXISTS images (
@@ -203,26 +211,36 @@ final class Store {
         return !added.isEmpty
     }
 
-    /// Add a message as unread, unless ``markRead(id:at:)`` was faster. A message that is already
-    /// stored is left untouched.
+    /// Add a message that just arrived, or remember it as deleted if ``deleteEarly(_:until:)`` was
+    /// faster.
     ///
     /// If a deletion of an older update is still waiting, it is forgotten: the server would now also
     /// delete this one, which the user has not seen.
+    private func receive(_ message: Message, from server: Server.ID, body: String) throws {
+        let deletion = Deletion(message, from: server)
+        let isDeleted = try !run(
+            """
+            SELECT 1 FROM deleted_early WHERE server = ? AND topic = ? AND sequence = ? AND time >= ?
+            """, values(for: deletion) + [.integer(message.time)], row: { $0.integer(0) }
+        ).isEmpty
+        if try add(message, from: server, body: isDeleted ? "" : body), !isDeleted {
+            try forget(deletion)
+        }
+    }
+
+    /// Add a message as unread, unless ``markRead(id:at:)`` was faster. A message that is already
+    /// stored is left untouched.
     func insert(_ message: Message, from server: Server.ID) throws {
         let body = String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
-        if try add(message, from: server, body: body) {
-            try forget(Deletion(message, from: server))
-        }
+        try receive(message, from: server, body: body)
     }
 
     /// Remember a message without keeping it, as if it had been stored and deleted.
     ///
     /// This way, a message from an ignored topic does not arrive again once the topic is enabled.
-    /// It also ends a waiting deletion, as in ``insert(_:from:)``, because other devices may show it.
+    /// It also ends a waiting deletion, because other devices may show it.
     func discard(_ message: Message, from server: Server.ID) throws {
-        if try add(message, from: server, body: "") {
-            try forget(Deletion(message, from: server))
-        }
+        try receive(message, from: server, body: "")
     }
 
     /// Mark one message as read.
@@ -292,10 +310,38 @@ final class Store {
     ///
     /// Their content is erased, but empty rows stay until ``prune(before:)`` removes them. The rows
     /// stop the server from delivering the messages again, and keep ``latestID(from:)`` right.
-    func delete(_ message: Message, from server: Server.ID) throws {
+    func delete(_ deletion: Deletion) throws {
         try run(
             "UPDATE messages SET read = 1, body = '' WHERE \(Self.isUpdate)",
-            values(for: message, from: server))
+            values(for: deletion))
+    }
+
+    /// Delete a message whose notification is here, but which may not have arrived yet.
+    ///
+    /// The app only gets messages while it is open, which can be much later. This is not remembered
+    /// like a discarded message, because after it, ``latestID(from:)`` would skip older ones.
+    ///
+    /// - Parameters:
+    ///   - deletion: What to delete
+    ///   - time: Publication time of the message. Later updates of it are not deleted when they
+    ///     arrive
+    func deleteEarly(_ deletion: Deletion, until time: Int) throws {
+        try delete(deletion)
+        // Apple can deliver the notification of an older update after the one of a newer one.
+        try run(
+            """
+            INSERT INTO deleted_early (time, server, topic, sequence) VALUES (?, ?, ?, ?)
+            ON CONFLICT DO UPDATE SET time = max(time, excluded.time)
+            """, [.integer(time)] + values(for: deletion))
+    }
+
+    /// The notifications of the messages from ``deleteEarly(_:until:)``.
+    func deletedEarly() throws -> [Removal] {
+        try run("SELECT server, topic, sequence, time FROM deleted_early") {
+            Removal(
+                Deletion(server: $0.text(0), topic: $0.text(1), sequence: $0.text(2)),
+                until: $0.integer(3))
+        }
     }
 
     /// Remember that a server has to be told about a deletion, until ``forget(_:)``.
@@ -313,7 +359,7 @@ final class Store {
             values(for: deletion))
     }
 
-    /// Remember that a deletion could not be sent, although this was tried.
+    /// Remember that a deletion could not be sent at once.
     func markFailed(_ deletion: Deletion) throws {
         try run(
             "UPDATE deletions SET failed = 1 WHERE server = ? AND topic = ? AND sequence = ?",
@@ -357,9 +403,10 @@ final class Store {
     /// - Returns: Whether that was new
     func apply(deletion: Message, from server: Server.ID) throws -> Bool {
         try once(deletion, from: server) {
-            try delete(deletion, from: server)
+            let deletion = Deletion(deletion, from: server)
+            try delete(deletion)
             // It may be the one from here, if the reply to it got lost.
-            try forget(Deletion(deletion, from: server))
+            try forget(deletion)
         }
     }
 
@@ -493,6 +540,7 @@ final class Store {
         try run("DELETE FROM messages WHERE time < ?", [.integer(cutoff)])
         try run("DELETE FROM read_early WHERE saved < ?", [.integer(cutoff)])
         try run("DELETE FROM deletions WHERE saved < ?", [.integer(cutoff)])
+        try run("DELETE FROM deleted_early WHERE time < ?", [.integer(cutoff)])
         try run("DELETE FROM images WHERE saved < ?", [.integer(cutoff)])
     }
 

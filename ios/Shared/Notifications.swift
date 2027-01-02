@@ -59,6 +59,8 @@ extension UNUserNotificationCenter {
 enum NotificationKey {
     /// Address that a tap opens.
     static let link = "link"
+    /// What the server needs to delete the message.
+    static let sequence = "sequence"
 }
 
 /// Identifiers of notifications that are not about a new message. A new one replaces the last one.

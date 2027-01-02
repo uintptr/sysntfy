@@ -447,6 +447,175 @@ extension Session {
         }
     }
 
+    /// The app only gets the messages of notifications while it is open. iOS starts it in the
+    /// background for the button that deletes one.
+    @Test func messageCanBeDeletedInItsNotificationBeforeItArrives() async throws {
+        try await withDirectory { directory in
+            @MainActor func open(_ address: String) throws -> Session {
+                let session = try Session(directory: directory, isPaused: true)
+                session.deletionRetries = []
+                try session.save(configuration(server: address))
+                session.loadHistory()
+                return session
+            }
+            func update(_ id: String, time: Int) -> Message {
+                var message = sample(id, time: now + time)
+                message.sequenceID = "backup"
+                return message
+            }
+            let now = Int(Date.now.timeIntervalSince1970)
+            let closed = try open(deadServer)
+            let hash = closed.configuration.first.hash(of: closed.configuration.first.topics[0])
+            let payload = PushPayload([
+                "ntfy": ["topic": hash, "message_id": "end", "time": now + 2]
+            ])
+            let badge = Badge(directory: directory)
+            #expect(badge.receive(payload, notificationID: "n") == 1)
+
+            closed.delete(payload, sequence: "backup")
+            await closed.finish()
+            #expect(closed.hasWaitingDeletions)
+            #expect(badge.receive(from: closed) == 0)
+
+            let server = try await LocalServer(reply: accepted)
+            let session = try open(server.address)
+            // The notification only showed the last update, which replaced the first one.
+            session.receive(update("start", time: 1), update("end", time: 2), sample("other"))
+            #expect(session.ids == ["other"])
+            #expect(session.unread.count == 1)
+            #expect(session.hasWaitingDeletions)
+            session.receive(.caughtUp)
+            await session.finish()
+
+            #expect(!session.hasWaitingDeletions)
+            session.receive(update("next", time: 3))
+            #expect(session.ids == ["next", "other"])
+            let requests = await server.stop()
+            #expect(requests.count == 1)
+            #expect(requests.first?.hasPrefix("DELETE /cron/backup ") == true)
+        }
+    }
+
+    @Test func newerUpdateEndsTheWaitingDeletionOfANotification() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            session.deletionRetries = []
+            try session.save(configuration(server: deadServer))
+            session.loadHistory()
+            let message = sample("a")
+            var update = sample("b", time: message.time + 1)
+            update.sequenceID = "a"
+            session.receive(message)
+            let hash = session.configuration.first.hash(of: session.configuration.first.topics[0])
+            let payload = PushPayload([
+                "ntfy": ["topic": hash, "message_id": "a", "time": message.time]
+            ])
+
+            session.delete(payload, sequence: "a")
+            await session.finish()
+            #expect(session.ids == [])
+            #expect(session.hasWaitingDeletions)
+            session.receive(update)
+
+            #expect(session.ids == ["b"])
+            #expect(!session.hasWaitingDeletions)
+        }
+    }
+
+    /// The server would delete the newer update too, whose notification is late.
+    @Test func deletionOfANotificationFirstLooksForNewerUpdates() async throws {
+        try await withDirectory { directory in
+            let server = try await LocalServer(reply: accepted)
+            let session = try Session(directory: directory, isPaused: true)
+            try session.save(configuration(server: server.address))
+            session.loadHistory()
+            let hash = session.configuration.first.hash(of: session.configuration.first.topics[0])
+            let running = sample("running")
+            var failed = sample("failed", time: running.time + 1)
+            failed.sequenceID = "running"
+
+            session.delete(
+                PushPayload([
+                    "ntfy": ["topic": hash, "message_id": "running", "time": running.time]
+                ]), sequence: "running")
+            await session.finish()
+            #expect(session.hasWaitingDeletions)
+            session.receive(running, failed)
+            session.receive(.caughtUp)
+            await session.finish()
+
+            #expect(session.ids == ["failed"])
+            #expect(!session.hasWaitingDeletions)
+            #expect(await server.stop() == [])
+        }
+    }
+
+    @Test func notificationFromARemovedTopicIsNotSentAnywhere() async throws {
+        try await withDirectory { directory in
+            let server = try await LocalServer(reply: accepted)
+            let session = try Session(directory: directory, isPaused: true)
+            try session.save(configuration(server: server.address))
+
+            session.delete(
+                PushPayload(["ntfy": ["topic": "other", "message_id": "a", "time": 5]]),
+                sequence: "a")
+            await session.finish()
+
+            #expect(!session.hasWaitingDeletions)
+            #expect(await server.stop() == [])
+        }
+    }
+
+    /// Each update was counted when its notification arrived, but the last one replaced the others.
+    @Test func olderUpdatesOfADeletedNotificationAreNotCounted() async throws {
+        try await withDirectory { directory in
+            let session = try Session(directory: directory, isPaused: true)
+            session.deletionRetries = []
+            try session.save(configuration(server: deadServer))
+            let hash = session.configuration.first.hash(of: session.configuration.first.topics[0])
+            let id = sample("backup").notificationID
+            func payload(_ message: String, time: Int) -> PushPayload {
+                PushPayload(["ntfy": ["topic": hash, "message_id": message, "time": time]])
+            }
+            let now = Int(Date.now.timeIntervalSince1970)
+            let badge = Badge(directory: directory)
+            #expect(badge.receive(payload("start", time: now), notificationID: id) == 1)
+            #expect(badge.receive(payload("end", time: now + 2), notificationID: id) == 2)
+
+            session.delete(payload("end", time: now + 2), sequence: "backup")
+            await session.finish()
+            for _ in 1...2 {
+                #expect(badge.receive(from: session) == 0)
+            }
+
+            // Apple can deliver the older one late.
+            let late = payload("middle", time: now + 1)
+            #expect(badge.receive(late, notificationID: id) == 0)
+            #expect(badge.isDone(late, notificationID: id))
+            #expect(badge.receive(payload("next", time: now + 3), notificationID: id) == 1)
+            #expect(badge.receive(from: session) == 1)
+        }
+    }
+
+    /// The address of the server is a part of what a notification says about its topic.
+    @Test func notificationFromBeforeAChangeOfTheAddressCanBeDeleted() async throws {
+        try await withDirectory { directory in
+            let server = try await LocalServer(reply: accepted)
+            let session = try Session(directory: directory, isPaused: true)
+            try session.save(configuration(server: server.address))
+            session.loadHistory()
+            session.receive(sample("a"))
+
+            session.delete(
+                PushPayload(["ntfy": ["topic": "old", "message_id": "a", "time": 5]]),
+                sequence: "a")
+            await session.finish()
+
+            #expect(session.ids == [])
+            #expect(await server.stop().first?.hasPrefix("DELETE /cron/a ") == true)
+        }
+    }
+
     @Test func refusedDeletionIsForgottenWhenTheAppIsLeft() async throws {
         try await withDirectory { directory in
             let server = try await LocalServer(
