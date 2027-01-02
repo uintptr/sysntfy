@@ -24,6 +24,16 @@ const LOGIN_SETTINGS: [&str; 5] = [
 /// Settings of ntfy that make no difference here.
 const NEEDLESS_SETTINGS: [&str; 1] = ["behind-proxy"];
 
+/// Whether the start page has a feed with all messages, which everyone can read who can open it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Feed {
+    /// Nobody can see messages without the name of their topic.
+    #[default]
+    Off,
+    /// Everybody can see all messages and topics.
+    On,
+}
+
 /// The settings as they are in the file. As in ntfy, their names can have "_" in place of "-".
 #[derive(Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -50,6 +60,8 @@ struct ServerYml {
     apns_bundle_id: String,
     #[serde(alias = "topic_icon_dir")]
     topic_icon_dir: Option<PathBuf>,
+    #[serde(alias = "live_feed")]
+    live_feed: bool,
     #[serde(alias = "log_level")]
     log_level: String,
     /// Everything else.
@@ -76,6 +88,8 @@ pub struct Config {
     pub apns: Option<apns::Settings>,
     /// Folder with the pictures of topics.
     pub icons: Option<PathBuf>,
+    /// Whether the start page shows all messages.
+    pub feed: Feed,
     /// How much to log: "error", "warn", "info", "debug" or "trace".
     pub log_level: String,
     /// Settings in the file that this server does not have.
@@ -96,6 +110,7 @@ impl Default for ServerYml {
             apns_team_id: String::new(),
             apns_bundle_id: String::new(),
             topic_icon_dir: None,
+            live_feed: false,
             log_level: "info".to_owned(),
             others: BTreeMap::new(),
         }
@@ -228,6 +243,7 @@ impl Config {
             upstream,
             apns,
             icons,
+            feed: if file.live_feed { Feed::On } else { Feed::Off },
             log_level: file.log_level.to_lowercase(),
             unknown: file
                 .others
@@ -291,6 +307,7 @@ mod tests {
             visitor-request-limit-burst: 60
             web-root: disable
             topic-icon-dir: /data/icons
+            live-feed: true
             {APNS}"
         ))
         .unwrap();
@@ -314,6 +331,7 @@ mod tests {
                     bundle_id: "com.example.app".to_owned(),
                 }),
                 icons: Some("/data/icons".into()),
+                feed: Feed::On,
                 log_level: "info".to_owned(),
                 unknown: vec![
                     "visitor-request-limit-burst".to_owned(),
@@ -333,6 +351,8 @@ mod tests {
             (config.upstream, config.apns, config.devices, config.icons),
             (None, None, None, None)
         );
+        // Messages are only for everyone to see if somebody asks for it.
+        assert_eq!(config.feed, Feed::Off);
     }
 
     #[test]

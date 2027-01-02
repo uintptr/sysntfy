@@ -162,15 +162,21 @@ paths:
       tags: [Server]
       operationId: version
       summary: Get the version
+      description: |
+        Browsers get the [start page](/) instead, with numbers about the server. What counts is whether
+        `text/html` is in the header `Accept`.
       x-codeSamples:
         - lang: Shell
           source: |
             curl https://ntfy.example.com
       responses:
         "200":
-          description: Name and version of the server
+          description: Name and version of the server, or the start page
           content:
             text/plain:
+              schema:
+                type: string
+            text/html:
               schema:
                 type: string
   /{topics}/json:
@@ -207,6 +213,28 @@ paths:
                 {"id":"Kx0Vb2nRwq8L","time":1767366000,"event":"open","topic":"backups,deploy"}
                 {"id":"hwQ2YpKdmgT5","time":1767365100,"expires":1767408300,"event":"message","topic":"backups","title":"Backup finished","message":"42 GB in 12 minutes","tags":["floppy_disk"]}
                 {"id":"u7RcE1sXz4Hd","time":1767366000,"event":"keepalive","topic":"backups,deploy"}
+        default:
+          $ref: "#/components/responses/Error"
+  /v1/feed:
+    get:
+      tags: [Listen]
+      operationId: feed
+      summary: Get the messages of all topics
+      description: |
+        The start page shows these. It is the same as for some topics, but begins with the last 30 messages
+        that were not deleted. This only exists if `live-feed` is on in `server.yml`, since everyone can
+        then read everything.
+      x-codeSamples:
+        - lang: Shell
+          source: |
+            curl -N https://ntfy.example.com/v1/feed
+      responses:
+        "200":
+          description: One [event](#Event) in each line
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
         default:
           $ref: "#/components/responses/Error"
   /{topic}/{sequence_id}:

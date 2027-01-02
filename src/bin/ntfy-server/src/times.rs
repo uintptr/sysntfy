@@ -1,6 +1,9 @@
 //! Times and durations in requests and settings.
 
-use jiff::{SignedDuration, Span, SpanRelativeTo, Timestamp};
+use jiff::{
+    RoundMode, SignedDuration, Span, SpanRelativeTo, SpanRound, Timestamp, Unit,
+    fmt::friendly::{Designator, Spacing, SpanPrinter},
+};
 
 /// Read a duration, such as "30m", "1h30m" or "2 days".
 ///
@@ -15,6 +18,37 @@ where
     span.to_duration(SpanRelativeTo::days_are_24_hours())
         .ok()
         .map(|duration: SignedDuration| duration.as_secs())
+}
+
+/// Write a duration for people, such as "3 days 4 hours". This leaves out what is less important.
+///
+/// # Arguments
+///
+/// * `seconds` - Its length
+///
+/// # Returns
+///
+/// The text, which is empty for a duration of more than 9999 years
+pub fn describe(seconds: i64) -> String {
+    let smallest = if seconds < 86_400 {
+        Unit::Minute
+    } else {
+        Unit::Hour
+    };
+    let rounding = SpanRound::new()
+        .largest(Unit::Day)
+        .smallest(smallest)
+        .mode(RoundMode::Trunc)
+        .days_are_24_hours();
+    let printer = SpanPrinter::new()
+        .designator(Designator::Verbose)
+        .spacing(Spacing::BetweenUnitsAndDesignators)
+        .zero_unit(Unit::Minute);
+    Span::new()
+        .try_seconds(seconds)
+        .and_then(|span| span.round(rounding))
+        .map(|span| printer.span_to_string(&span))
+        .unwrap_or_default()
 }
 
 /// Read a time in the future: seconds since the Unix epoch, "2027-01-31T10:00:00Z", or a duration
@@ -62,6 +96,21 @@ mod tests {
         }
         for text in ["", "5", "soon", "10x"] {
             assert_eq!(duration(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn durations_for_people() {
+        for (seconds, text) in [
+            (59, "0 minutes"),
+            (60, "1 minute"),
+            (43_200, "12 hours"),
+            (5_430, "1 hour 30 minutes"),
+            (604_800, "7 days"),
+            (277_199, "3 days 4 hours"),
+            (i64::MAX, ""),
+        ] {
+            assert_eq!(describe(seconds), text);
         }
     }
 

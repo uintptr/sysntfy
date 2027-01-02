@@ -6,49 +6,17 @@
 use anyhow::Context;
 use build_info::VERSION;
 use indexmap::IndexMap;
-use maud::{DOCTYPE, Html, html};
+use maud::{Html, html};
 use pulldown_cmark::Parser;
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::web;
 
 // The compiler puts the content of these files into the program.
 const SOURCE: &str = include_str!("../openapi.yaml");
 /// Address of the server in the examples.
 const EXAMPLE_ADDRESS: &str = "https://ntfy.example.com";
-/// What the page needs, so that it also works without the internet: name, media type and content.
-const FILES: [(&str, &str, &[u8]); 6] = [
-    (
-        "pico.css",
-        "text/css; charset=utf-8",
-        include_bytes!("../web/pico.classless.min.css"),
-    ),
-    (
-        "style.css",
-        "text/css; charset=utf-8",
-        include_bytes!("../web/style.css"),
-    ),
-    (
-        "script.js",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../web/script.js"),
-    ),
-    (
-        "space-grotesk.woff2",
-        "font/woff2",
-        include_bytes!("../web/space-grotesk.woff2"),
-    ),
-    (
-        "hanken-grotesk.woff2",
-        "font/woff2",
-        include_bytes!("../web/hanken-grotesk.woff2"),
-    ),
-    (
-        "icon.svg",
-        "image/svg+xml",
-        include_bytes!("../../../../assets/ntfy.svg"),
-    ),
-];
-
 #[derive(Deserialize)]
 struct Document {
     info: Info,
@@ -460,29 +428,13 @@ impl Document {
                 .filter(move |route| route.operation.tags.contains(&name))
         };
         let anchor = |tag: &Tag| tag.name.replace(' ', "-");
-        html! {
-            (DOCTYPE)
-            html lang="en" {
-                head {
-                    meta charset="utf-8";
-                    meta name="viewport" content="width=device-width, initial-scale=1";
-                    title { (self.info.title) }
-                    link rel="icon" href="/documentation/icon.svg";
-                    link rel="stylesheet" href="/documentation/pico.css";
-                    link rel="stylesheet" href="/documentation/style.css";
-                    script src="/documentation/script.js" {}
-                }
-                body {
+        let content = html! {
                     header {
                         div {
                             h1 { (self.info.title) }
                             p { (self.info.summary) }
                             (markdown(&self.info.description))
-                            footer {
-                                button #theme type="button" { "Light or dark" }
-                                a href="/openapi.json" { "OpenAPI" }
-                                span { "Version " (VERSION) }
-                            }
+                            p { a href="/openapi.json" { "For programs (OpenAPI)" } }
                         }
                         div.bubble { (render_samples(&self.info.samples, address)) }
                     }
@@ -526,9 +478,8 @@ impl Document {
                             }
                         }
                     }
-                }
-            }
-        }
+        };
+        web::page(&self.info.title, &content)
     }
 }
 
@@ -579,30 +530,12 @@ impl Documentation {
     }
 }
 
-/// Get a file that the page needs.
-///
-/// # Arguments
-///
-/// * `name` - Its name
-///
-/// # Returns
-///
-/// Its media type and content, if there is such a file
-pub fn file<S>(name: S) -> Option<(&'static str, &'static [u8])>
-where
-    S: AsRef<str>,
-{
-    FILES
-        .into_iter()
-        .find(|(known, ..)| *known == name.as_ref())
-        .map(|(_, media_type, content)| (media_type, content))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         api::{Api, Reply},
+        config::Feed,
         devices::Devices,
         event::{Action, Attachment, Event, Kind},
         hub::{Hub, Outlets},
@@ -650,7 +583,7 @@ mod tests {
         let hub = Hub::new(Store::in_memory(), 1_000_000, Outlets::default()).unwrap();
         let devices = Some(Arc::new(Devices::in_memory()));
         let documentation = Documentation::new("").unwrap();
-        let api = Api::new(hub, devices, Some(folder.icons()), documentation);
+        let api = Api::new(hub, devices, Some(folder.icons()), documentation, Feed::On);
         let png = picture(ImageFormat::Png, 1, 1);
         let document = document();
 
@@ -683,6 +616,7 @@ mod tests {
                         assert_eq!(status, 200, "{method} {address}: {body}");
                     }
                     Reply::Lines(_) | Reply::Text(_) | Reply::File(..) => {}
+                    Reply::Stream(_) if route.operation.id == "feed" => {}
                     Reply::Stream(_) => panic!("{method} {address} does not end"),
                 }
             }
@@ -824,12 +758,10 @@ mod tests {
             let link = link.split('"').next().unwrap();
             if let Some(anchor) = link.strip_prefix('#') {
                 assert!(page.contains(&format!("id=\"{anchor}\"")), "{link}");
-            } else if let Some(name) = link.strip_prefix("/documentation/") {
-                assert!(file(name).is_some(), "{link}");
+            } else if let Some(name) = link.strip_prefix("/web/") {
+                assert!(web::file(name).is_some(), "{link}");
             }
         }
-        assert!(file("script.js").is_some());
-        assert!(file("other.js").is_none());
     }
 
     #[test]

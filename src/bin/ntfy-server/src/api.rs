@@ -1,24 +1,26 @@
 //! What the server responds to each request. Most of it is the same as in ntfy:
 //! <https://docs.ntfy.sh/publish/> and <https://docs.ntfy.sh/subscribe/api/>.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use build_info::VERSION;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
 
 use crate::{
+    config::Feed,
     devices::{Devices, Registration},
-    documentation::{self, Documentation},
+    documentation::Documentation,
     error::{self, Refusal, RequestError},
     event::{ID_LENGTH, Kind, is_name, now, to_line},
-    hub::{Filter, Hub, Interest, Subscription},
+    hub::{Filter, Hub, Interest, Subscription, Topics},
     icons::{self, Icons},
     publish::{self, MESSAGE_LIMIT, parse_priority},
     question::Answer,
     request::Request,
     store::{Scheduled, Since},
-    times,
+    times, web,
+    welcome::{self, Status},
 };
 
 /// Most topics in one connection.
@@ -29,6 +31,8 @@ const REGISTRATION_LIMIT: usize = 32 * 1024;
 const BODY_LIMIT: usize = 64 * 1024;
 /// Topics with this name could not be reached.
 const RESERVED_TOPIC: &str = "v1";
+
+const HTML: &str = "text/html; charset=utf-8";
 
 /// A response.
 pub enum Reply {
@@ -48,7 +52,7 @@ pub enum Reply {
 pub struct Stream {
     /// The events.
     pub subscription: Subscription,
-    /// Names of the topics, with commas.
+    /// Names of the topics, with commas. It is empty for all.
     pub topics: String,
     /// Whether the client asked for old events, even if there are none.
     pub has_old: bool,
@@ -62,6 +66,8 @@ pub struct Api {
     /// The pictures of topics, if there is a folder for them.
     icons: Option<Icons>,
     documentation: Documentation,
+    feed: Feed,
+    started: Instant,
 }
 
 impl From<Refusal> for Reply {
@@ -192,11 +198,13 @@ impl Api {
     /// * `devices` - The phones, if this server can send to them
     /// * `icons` - The pictures of topics, if there is a folder for them
     /// * `documentation` - What this describes to people and programs
+    /// * `feed` - Whether everyone can see all messages
     pub fn new<H>(
         hub: H,
         devices: Option<Arc<Devices>>,
         icons: Option<Icons>,
         documentation: Documentation,
+        feed: Feed,
     ) -> Self
     where
         H: Into<Arc<Hub>>,
@@ -206,6 +214,8 @@ impl Api {
             devices,
             icons,
             documentation,
+            feed,
+            started: Instant::now(),
         }
     }
 
@@ -215,6 +225,30 @@ impl Api {
 
     fn icons(&self) -> Result<&Icons, Refusal> {
         self.icons.as_ref().ok_or(error::NOT_FOUND)
+    }
+
+    /// The start page for browsers. Other programs only get the version.
+    fn start_page(&self, request: &Request) -> Result<Reply, RequestError> {
+        if !request
+            .header("Accept")
+            .is_some_and(|types| types.contains("text/html"))
+        {
+            return Ok(Reply::Text(format!("sysntfy {VERSION}\n")));
+        }
+        let (messages, listeners) = self.hub.statistics()?;
+        let page = welcome::render(&Status {
+            messages,
+            listeners,
+            phones: self
+                .devices
+                .as_ref()
+                .map(|devices| devices.count())
+                .transpose()?,
+            uptime: self.started.elapsed(),
+            keep: self.hub.keep(),
+            feed: self.feed,
+        });
+        Ok(Reply::File(HTML, page.into()))
     }
 
     fn publish(
@@ -242,7 +276,7 @@ impl Api {
         let is_poll = request.switch(&["x-poll", "poll", "po"]) == Some(true);
         let is_scheduled = request.switch(&["x-scheduled", "scheduled", "sched"]) == Some(true);
         let interest = Interest {
-            topics: topics(names)?,
+            topics: Topics::Named(topics(names)?),
             since: since(request, is_poll)?,
             scheduled: if is_scheduled {
                 Scheduled::Include
@@ -261,20 +295,38 @@ impl Api {
         }))
     }
 
+    /// The last messages of all topics, and then all new ones.
+    fn feed(&self) -> Result<Reply, RequestError> {
+        if self.feed == Feed::Off {
+            return Err(error::NOT_FOUND.into());
+        }
+        let interest = Interest {
+            topics: Topics::All,
+            since: Some(Since::All),
+            scheduled: Scheduled::Exclude,
+            filter: Filter::default(),
+        };
+        Ok(Reply::Stream(Stream {
+            subscription: self.hub.listen(interest)?,
+            topics: String::new(),
+            has_old: true,
+        }))
+    }
+
     fn route(&self, mut request: Request) -> Result<Reply, RequestError> {
         let path = request.path.clone();
         let parts: Vec<&str> = path.strip_prefix('/').unwrap_or("").split('/').collect();
         // Like `match` in Python, this compares the values and gives names to some of them.
         match (request.method.as_str(), parts.as_slice()) {
-            ("GET" | "HEAD", [""]) => Ok(Reply::Text(format!("sysntfy {VERSION}\n"))),
+            ("GET" | "HEAD", [""]) => self.start_page(&request),
             ("GET" | "HEAD", ["documentation"]) => {
-                let page = self.documentation.page().into();
-                Ok(Reply::File("text/html; charset=utf-8", page))
+                Ok(Reply::File(HTML, self.documentation.page().into()))
             }
             ("GET" | "HEAD", ["openapi.json"]) => {
                 Ok(Reply::Json(200, self.documentation.openapi().to_owned()))
             }
             ("GET" | "HEAD", ["v1", "health"]) => json(&json!({"healthy": true})),
+            ("GET", ["v1", "feed"]) => self.feed(),
             ("POST", ["v1", "devices"]) => {
                 let devices = self.devices()?;
                 let registration: Registration =
@@ -307,8 +359,8 @@ impl Api {
                 let (media_type, picture) = self.icons()?.read(name)?;
                 Ok(Reply::File(media_type, picture))
             }
-            ("GET" | "HEAD", ["documentation", name]) => {
-                let (media_type, content) = documentation::file(name).ok_or(error::NOT_FOUND)?;
+            ("GET" | "HEAD", ["web", name]) => {
+                let (media_type, content) = web::file(name).ok_or(error::NOT_FOUND)?;
                 Ok(Reply::File(media_type, content.to_vec()))
             }
             ("POST" | "PUT", [name, id]) => self.publish(&request, name, Some(sequence(id)?)),
@@ -352,6 +404,10 @@ mod tests {
     use serde_json::Value;
 
     fn api() -> Api {
+        api_with(Feed::Off)
+    }
+
+    fn api_with(feed: Feed) -> Api {
         let hub = Hub::new(Store::in_memory(), 1000, Outlets::default()).unwrap();
         let documentation = Documentation::new("").unwrap();
         Api::new(
@@ -359,6 +415,7 @@ mod tests {
             Some(Arc::new(Devices::in_memory())),
             None,
             documentation,
+            feed,
         )
     }
 
@@ -567,7 +624,44 @@ mod tests {
     }
 
     #[test]
-    fn the_documentation_does_not_take_a_topic_away() {
+    fn the_feed_is_only_there_if_it_is_on() {
+        for (feed, is_on) in [(Feed::Off, false), (Feed::On, true)] {
+            let api = api_with(feed);
+            let reply = api.reply(Request::new("GET", "/v1/feed", Vec::new()));
+            assert_eq!(matches!(reply, Reply::Stream(_)), is_on);
+
+            let accept = ("accept".to_owned(), "text/html".to_owned());
+            let Reply::File(_, page) = api.reply(Request::new("GET", "/", vec![accept])) else {
+                panic!("no page");
+            };
+            let page = String::from_utf8(page).unwrap();
+            assert_eq!(page.contains("/web/feed.js"), is_on);
+        }
+    }
+
+    #[test]
+    fn browsers_get_a_page_and_others_the_version() {
+        let api = api();
+        let get = |headers: Vec<(String, String)>| api.reply(Request::new("GET", "/", headers));
+        let accept = |types: &str| vec![("accept".to_owned(), types.to_owned())];
+
+        let Reply::File(media_type, page) = get(accept("text/html,*/*;q=0.8")) else {
+            panic!("not a page");
+        };
+
+        assert_eq!(media_type, HTML);
+        let page = String::from_utf8(page).unwrap();
+        assert!(page.contains("<dt>iPhones</dt><dd>0</dd>"), "{page}");
+        for headers in [Vec::new(), accept("*/*")] {
+            let Reply::Text(text) = get(headers) else {
+                panic!("not a text");
+            };
+            assert_eq!(text, format!("sysntfy {VERSION}\n"));
+        }
+    }
+
+    #[test]
+    fn the_pages_do_not_take_a_topic_away() {
         let api = api();
         let media_type = |target: &str| {
             let request = Request::new("GET", target, Vec::new());
@@ -577,15 +671,14 @@ mod tests {
             }
         };
 
-        assert_eq!(media_type("/documentation"), "text/html; charset=utf-8");
-        assert_eq!(
-            media_type("/documentation/style.css"),
-            "text/css; charset=utf-8"
-        );
-        assert_eq!(code(&api, "GET", "/documentation/other.css", ""), 40401);
+        assert_eq!(media_type("/documentation"), HTML);
+        assert_eq!(media_type("/web/style.css"), "text/css; charset=utf-8");
+        assert_eq!(code(&api, "GET", "/web/other.css", ""), 40401);
         assert_eq!(send(&api, "GET", "/openapi.json", "").0, 200);
         assert_eq!(send(&api, "POST", "/documentation", "1").0, 200);
         assert_eq!(events(&api, "/documentation/json?poll=1"), ["message 1"]);
+        assert_eq!(send(&api, "GET", "/web/trigger", "").0, 200);
+        assert_eq!(events(&api, "/web/json?poll=1"), ["message triggered"]);
     }
 
     #[test]

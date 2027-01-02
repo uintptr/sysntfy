@@ -17,7 +17,7 @@ use crate::{
     event::{Event, Kind, now, to_line},
     publish::{Draft, Reach},
     question::{self, Answer},
-    store::{Scheduled, Since, Store},
+    store::{Scheduled, Since, Statistics, Store},
 };
 
 /// How many events can wait for a slow client. After that it is disconnected, and gets the rest when
@@ -39,11 +39,20 @@ pub struct Filter {
     pub tags: Vec<String>,
 }
 
+/// The topics that a client listens to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Topics {
+    /// These.
+    Named(Vec<String>),
+    /// All, for the feed of the start page. It only gets the last ones of the old messages.
+    All,
+}
+
 /// What a client listens to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Interest {
     /// The topics.
-    pub topics: Vec<String>,
+    pub topics: Topics,
     /// Where to start with old messages. `None` is for only new ones.
     pub since: Option<Since>,
     /// Whether old messages include those for later.
@@ -115,6 +124,15 @@ impl Filter {
     }
 }
 
+impl Topics {
+    fn contains(&self, topic: &str) -> bool {
+        match self {
+            Self::Named(names) => names.iter().any(|name| name == topic),
+            Self::All => true,
+        }
+    }
+}
+
 impl State {
     /// Send an event to everyone.
     fn send(&mut self, event: &Arc<Event>, reach: Reach) -> serde_json::Result<()> {
@@ -152,10 +170,16 @@ impl State {
         let Some(since) = &interest.since else {
             return Ok(String::new());
         };
-        let mut events = Vec::new();
-        for topic in &interest.topics {
-            events.extend(self.store.events(topic, since, interest.scheduled)?);
-        }
+        let mut events = match &interest.topics {
+            Topics::Named(names) => {
+                let mut events = Vec::new();
+                for topic in names {
+                    events.extend(self.store.events(topic, since, interest.scheduled)?);
+                }
+                events
+            }
+            Topics::All => self.store.recent()?,
+        };
         // This keeps the order of events from the same second in the same topic.
         events.sort_by_key(|event| event.time);
         events
@@ -321,6 +345,23 @@ impl Hub {
         Ok(event)
     }
 
+    /// Count what is stored, and who is listening.
+    ///
+    /// # Returns
+    ///
+    /// Numbers about the messages, and the number of connections that wait for new ones. Feeds do not
+    /// count, since these are only people who look at the start page
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be read.
+    pub fn statistics(&self) -> Result<(Statistics, usize), RequestError> {
+        let state = self.lock();
+        let listeners = state.listeners.values();
+        let listeners = listeners.filter(|listener| listener.interest.topics != Topics::All);
+        Ok((state.store.statistics(now())?, listeners.count()))
+    }
+
     /// Get old events.
     ///
     /// # Arguments
@@ -473,7 +514,7 @@ mod tests {
 
     fn interest(topics: &[&str], since: Option<Since>) -> Interest {
         Interest {
-            topics: topics.iter().map(|&topic| topic.to_owned()).collect(),
+            topics: Topics::Named(topics.iter().map(|&topic| topic.to_owned()).collect()),
             since,
             scheduled: Scheduled::Exclude,
             filter: Filter::default(),
@@ -525,6 +566,8 @@ mod tests {
         hub.publish(message("builds", "2")).unwrap();
         hub.publish(message("other", "3")).unwrap();
 
+        let (statistics, listeners) = hub.statistics().unwrap();
+        assert_eq!((statistics.sent, listeners), (4, 2));
         assert_eq!(summary(&all.old), ["message old"]);
         assert_eq!(new(&all), ["message 1", "message 2"]);
         assert_eq!(only_new.old, "");
@@ -546,6 +589,24 @@ mod tests {
         assert_eq!(hub.lock().listeners.len(), 0);
         // It still gets what was waiting, and then the connection ends.
         assert_eq!(slow.new.iter().count(), QUEUE_LIMIT);
+    }
+
+    #[test]
+    fn a_feed_gets_all_topics_and_does_not_count() {
+        let Fixture { hub, .. } = fixture();
+        hub.publish(message("a", "1")).unwrap();
+        let all = Interest {
+            topics: Topics::All,
+            ..interest(&[], Some(Since::All))
+        };
+
+        let feed = hub.listen(all).unwrap();
+        hub.publish(message("b", "2")).unwrap();
+        hub.remove(Kind::MessageDelete, "a", "x").unwrap();
+
+        assert_eq!(summary(&feed.old), ["message 1"]);
+        assert_eq!(new(&feed), ["message 2", "message_delete "]);
+        assert_eq!(hub.statistics().unwrap().1, 0);
     }
 
     #[test]

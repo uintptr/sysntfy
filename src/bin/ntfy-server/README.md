@@ -17,6 +17,12 @@ your own network.
 - [Listening and polling](https://docs.ntfy.sh/subscribe/api/) as a stream of JSON (`/topic/json`), with
   `since`, `scheduled`, and filters.
 
+In a browser, the address of the server shows a start page with its version and some numbers, such as how
+many messages there were in each hour. With `live-feed: true` in `server.yml`, it also shows all messages as
+they arrive. This is off by default: without logins, everyone who can open the page can then read the
+messages and names of all topics. Whoever knows these can also send and delete messages, and answer
+questions, such as one of `ntfy ask` that a script waits for.
+
 **All requests with their arguments** are on the page `/documentation` of the server, such as
 `https://ntfy.example.com/documentation`. The same is at `/openapi.json` for programs, in the
 [OpenAPI](https://www.openapis.org) format. To try out requests, download it, and import the file into a
@@ -244,7 +250,8 @@ happens. An event is stored first, and then goes to everyone who listens, so eac
 |---|---|
 | `src/http.rs` | HTTP/1.1, one request per connection |
 | `src/api.rs`, `src/request.rs` | The addresses, and the many ways to write a setting of a message |
-| `openapi.yaml`, `src/documentation.rs`, `web/` | The documentation. Only change `openapi.yaml`, from which the server makes the rest. The tests fail if it does not match the code |
+| `src/welcome.rs`, `src/web.rs`, `web/` | The start page, and what all pages share |
+| `openapi.yaml`, `src/documentation.rs` | The documentation. Only change `openapi.yaml`, from which the server makes the rest. The tests fail if it does not match the code |
 | `src/publish.rs`, `src/actions.rs`, `src/question.rs` | From a request to a message |
 | `src/hub.rs`, `src/store.rs` | What happens, and ntfy's database of messages |
 | `src/icons.rs` | Pictures of topics |

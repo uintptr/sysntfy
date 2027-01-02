@@ -313,6 +313,19 @@ impl Devices {
         Ok(device.flatten())
     }
 
+    /// How many phones there are, without those of ntfy's own app.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be read.
+    pub fn count(&self) -> rusqlite::Result<i64> {
+        self.lock()
+            .prepare_cached(
+                "SELECT count(*) FROM device WHERE platform IN ('apns', 'apns-sandbox')",
+            )?
+            .query_one([], |row| row.get(0))
+    }
+
     /// The phones that want the messages of a topic.
     ///
     /// # Errors
@@ -408,12 +421,14 @@ mod tests {
         devices.forget(&old).unwrap();
         assert_eq!(tokens(&devices, "a"), ["t2"]);
         assert_eq!(devices.device(&id).unwrap().unwrap().token, "t2");
+        assert_eq!(devices.count().unwrap(), 1);
         devices.remove("d_other").unwrap();
         assert_eq!(tokens(&devices, "a"), ["t2"]);
         devices.remove(&id).unwrap();
 
         assert_eq!(tokens(&devices, "a"), [""; 0]);
         assert!(devices.device(&id).unwrap().is_none());
+        assert_eq!(devices.count().unwrap(), 0);
     }
 
     #[test]

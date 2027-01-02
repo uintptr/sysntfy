@@ -17,6 +17,8 @@ mod request;
 mod store;
 mod times;
 mod upstream;
+mod web;
+mod welcome;
 
 use std::{
     net::TcpListener,
@@ -149,7 +151,13 @@ fn run(config: &Config) -> anyhow::Result<()> {
     );
     let phones = devices.filter(|_| config.apns.is_some());
     let documentation = Documentation::new(&config.base_url)?;
-    let api = Arc::new(Api::new(Arc::clone(&hub), phones, icons, documentation));
+    let api = Arc::new(Api::new(
+        Arc::clone(&hub),
+        phones,
+        icons,
+        documentation,
+        config.feed,
+    ));
     thread::spawn(move || http::serve(&listener, &api));
     let clock = Arc::clone(&hub);
     thread::spawn(move || run_clock(&clock));

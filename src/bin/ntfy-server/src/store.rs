@@ -80,6 +80,39 @@ const SELECT_LATEST: &str = "
     SELECT * FROM messages WHERE topic = :topic AND published = 1 ORDER BY time DESC, id DESC LIMIT 1
 ";
 
+/// How many messages the feed of the start page begins with, and how many it shows.
+pub const RECENT_LIMIT: u32 = 30;
+
+/// The last messages of all topics, newest first. Messages that were deleted are not there, and of a
+/// message with updates, it is only the last one. ntfy can leave `sequence_id` empty.
+///
+/// Without `INDEXED BY`, SQLite compares each message with all others of its topic.
+const SELECT_RECENT: &str = "
+    SELECT * FROM messages AS message
+    WHERE event = 'message' AND published = 1 AND NOT EXISTS (
+        SELECT 1 FROM messages AS later INDEXED BY idx_sequence_id
+        WHERE later.sequence_id = iif(message.sequence_id = '', message.mid, message.sequence_id)
+            AND later.topic = message.topic AND later.published = 1
+            AND later.event <> 'message_clear'
+            AND (later.time, later.id) > (message.time, message.id)
+    )
+    ORDER BY time DESC, id DESC LIMIT ?
+";
+
+/// Only what is a message counts, and not its deletion, for example.
+const COUNT: &str = "
+    SELECT
+        count(*) FILTER (WHERE published = 1), count(*) FILTER (WHERE published = 0),
+        count(DISTINCT topic), (SELECT page_count * page_size FROM pragma_page_count, pragma_page_size)
+    FROM messages WHERE event = 'message'
+";
+
+/// How many messages there were in each hour, which is counted back from now.
+const COUNT_HOURS: &str = "
+    SELECT (:now - time) / 3600, count(*) FROM messages
+    WHERE event = 'message' AND published = 1 AND time > :now - 24 * 3600 GROUP BY 1
+";
+
 /// Where to start with old messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Since {
@@ -100,6 +133,21 @@ pub enum Scheduled {
     Include,
     /// Only what was sent.
     Exclude,
+}
+
+/// Numbers about the messages that are stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statistics {
+    /// Messages that were sent.
+    pub sent: i64,
+    /// Messages for later.
+    pub scheduled: i64,
+    /// Topics with messages.
+    pub topics: i64,
+    /// Size of the database, in bytes.
+    pub size: i64,
+    /// Messages that were sent in each of the last 24 hours. The last number is for the last hour.
+    pub hours: [i64; 24],
 }
 
 /// The messages.
@@ -337,6 +385,17 @@ impl Store {
         )
     }
 
+    /// Get the last messages of all topics that were not deleted, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be read.
+    pub fn recent(&self) -> rusqlite::Result<Vec<Event>> {
+        let mut messages = self.select(SELECT_RECENT, [RECENT_LIMIT])?;
+        messages.reverse();
+        Ok(messages)
+    }
+
     /// Get an event by its identifier.
     ///
     /// # Errors
@@ -347,6 +406,39 @@ impl Store {
             .prepare_cached("SELECT * FROM messages WHERE mid = ?")?
             .query_one([id], read_event)
             .optional()
+    }
+
+    /// Count what is stored.
+    ///
+    /// # Arguments
+    ///
+    /// * `now` - The current time, in seconds since the Unix epoch
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be read.
+    pub fn statistics(&self, now: i64) -> rusqlite::Result<Statistics> {
+        let mut statistics = self.database.prepare_cached(COUNT)?.query_one([], |row| {
+            Ok(Statistics {
+                sent: row.get(0)?,
+                scheduled: row.get(1)?,
+                topics: row.get(2)?,
+                size: row.get(3)?,
+                hours: [0; 24],
+            })
+        })?;
+        let mut query = self.database.prepare_cached(COUNT_HOURS)?;
+        let mut rows = query.query(named_params! {":now": now})?;
+        while let Some(row) = rows.next()? {
+            // There is none for a message from the future, if the clock was wrong.
+            let hour = usize::try_from(row.get::<_, i64>(0)?)
+                .ok()
+                .and_then(|age| statistics.hours.iter_mut().rev().nth(age));
+            if let Some(hour) = hour {
+                *hour = row.get(1)?;
+            }
+        }
+        Ok(statistics)
     }
 
     /// When the next event that is for later is due, in seconds since the Unix epoch.
@@ -602,6 +694,95 @@ mod tests {
             store.take_due(50).unwrap(),
             [(message("a", 50), Reach::Everyone)]
         );
+    }
+
+    #[test]
+    fn recent_messages_are_those_to_see_now() {
+        let mut store = Store::in_memory();
+        let about = |sequence: &str, event: Event| Event {
+            sequence_id: Some(sequence.to_owned()),
+            ..event
+        };
+        let removal = |kind, sequence: &str, time| {
+            let event = Event::new(kind, "cron");
+            about(sequence, Event { time, ..event })
+        };
+        let elsewhere = Event {
+            topic: "other".to_owned(),
+            ..message("b2", 16)
+        };
+        for event in [
+            message("a", 10),
+            message("b", 11),
+            message("c", 12),
+            message("d", 13),
+            about("a", message("a2", 14)),
+            removal(Kind::MessageDelete, "b", 15),
+            // Someone else's message can have the same identifier.
+            about("b", elsewhere),
+            removal(Kind::MessageClear, "c", 17),
+            message("late", 99),
+        ] {
+            store.add(&event, 20).unwrap();
+        }
+        // As in a database of ntfy.
+        store
+            .database
+            .execute("UPDATE messages SET sequence_id = '' WHERE mid = 'd'", [])
+            .unwrap();
+
+        let ids = |store: &Store| -> Vec<String> {
+            let messages = store.recent().unwrap();
+            messages.into_iter().map(|message| message.id).collect()
+        };
+        assert_eq!(ids(&store), ["c", "d", "a2", "b2"]);
+
+        for index in 0..RECENT_LIMIT {
+            store.add(&message(&format!("n{index}"), 18), 20).unwrap();
+        }
+        assert_eq!(ids(&store).first().unwrap(), "n0");
+        assert_eq!(ids(&store).last().unwrap(), "n29");
+    }
+
+    #[test]
+    fn messages_are_counted_by_hour() {
+        let mut store = Store::in_memory();
+        let now = 1_000_000;
+        // "late" is still waiting, and "old" is from more than a day ago.
+        for (id, age) in [
+            ("a", 0),
+            ("b", 3599),
+            ("c", 3600),
+            ("d", 86_399),
+            ("old", 86_400),
+        ] {
+            store.add(&message(id, now - age), now).unwrap();
+        }
+        store.add(&message("late", now + 50), now).unwrap();
+        let deletion = Event {
+            kind: Kind::MessageDelete,
+            topic: "other".to_owned(),
+            ..message("e", now)
+        };
+        store.add(&deletion, now).unwrap();
+
+        let statistics = store.statistics(now).unwrap();
+
+        let mut hours = [0; 24];
+        hours[23] = 2;
+        hours[22] = 1;
+        hours[0] = 1;
+        assert!(statistics.size > 0);
+        let expected = Statistics {
+            sent: 5,
+            scheduled: 1,
+            topics: 1,
+            size: statistics.size,
+            hours,
+        };
+        assert_eq!(statistics, expected);
+        // With a clock that went back, nothing breaks.
+        assert_eq!(store.statistics(now - 7200).unwrap().sent, 5);
     }
 
     #[test]

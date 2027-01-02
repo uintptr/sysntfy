@@ -1,4 +1,4 @@
-/* The look of the documentation, on top of Pico CSS. The green and the speech bubble are from the logo
+/* The look of all pages, on top of Pico CSS. The green and the speech bubble are from the logo
    of ntfy. Each color has a value for light and one for dark. */
 
 @font-face {
@@ -50,6 +50,9 @@ body {
     --pico-primary-hover: var(--ink);
     --pico-primary-underline: color-mix(in srgb, var(--link) 40%, transparent);
     --pico-typography-spacing-vertical: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
     color: var(--ink);
     font-family: var(--pico-font-family);
     font-size: 1.0625rem;
@@ -93,7 +96,7 @@ body > footer {
     padding: 0;
 }
 
-/* The top, with the command in the speech bubble */
+/* The top, with the speech bubble */
 
 body > header {
     display: grid;
@@ -121,23 +124,54 @@ body > header > div > p:first-of-type {
     line-height: 1.35;
 }
 
-body > header footer {
+.button {
+    display: inline-block;
+    margin-top: 0.75rem;
+    padding: 0.5rem 1.25rem;
+    border-radius: 2rem;
+    background: #ffffff;
+    color: #123f37;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.button:hover {
+    background: #d7efe8;
+    color: #123f37;
+}
+
+/* The status bar, which always stays at the bottom */
+
+body > footer {
     display: flex;
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem 1.5rem;
-    margin-top: 1.5rem;
+    gap: 0 1.5rem;
+    padding: 0.4rem var(--side);
+    border-top: 1px solid var(--line);
+    background: var(--field);
+    font-size: 0.875rem;
+}
+
+body > footer span {
+    margin-left: auto;
+    color: var(--soft);
 }
 
 #theme {
     width: auto;
     margin: 0;
-    padding: 0.4rem 1rem;
-    border: 2px solid #ffffff;
-    border-radius: 2rem;
+    padding: 0;
+    border: 0;
     background: none;
-    color: #ffffff;
-    font-size: 1rem;
+    color: var(--link);
+    font-size: inherit;
+    text-decoration: underline;
+    text-decoration-color: var(--pico-primary-underline);
+    text-underline-offset: 0.125em;
 }
 
 .bubble {
@@ -154,7 +188,247 @@ body > header footer {
     background: none;
 }
 
+/* Messages of each hour. Each column is as high as the chart, so that it is easy to point at. */
+
+.bubble h2 {
+    margin: 0 0 1rem;
+    font-size: 1.25rem;
+}
+
+.bars {
+    display: flex;
+    position: relative;
+    gap: 2px;
+    height: 9rem;
+    border-bottom: 1px solid #ffffff55;
+}
+
+.bars div {
+    display: flex;
+    flex: 1;
+    align-items: end;
+    justify-content: center;
+}
+
+.bars div:hover {
+    background: #ffffff14;
+}
+
+.bars i {
+    width: 100%;
+    max-width: 1.5rem;
+    border-radius: 4px 4px 0 0;
+    background: #22b893;
+}
+
+.bars span {
+    display: none;
+    position: absolute;
+    /* Always in the middle below the bars, where it hides neither them nor the title. */
+    top: calc(100% + 0.25rem);
+    left: 50%;
+    z-index: 1;
+    padding: 0.15rem 0.75rem;
+    border-radius: 0.5rem;
+    background: #ffffff;
+    color: #14211e;
+    font-size: 0.875rem;
+    white-space: nowrap;
+    transform: translateX(-50%);
+}
+
+.bars div:hover span {
+    display: block;
+}
+
+.bars strong {
+    margin-right: 0.5rem;
+    color: inherit;
+}
+
+.bubble .scale {
+    display: flex;
+    justify-content: space-between;
+    margin: 0.35rem 0 0;
+    color: #ffffffbb;
+    font-size: 0.875rem;
+}
+
+.bubble details {
+    margin: 0.75rem 0 0;
+    border: 0;
+    font-size: 0.875rem;
+}
+
+.bubble details summary:not([role]),
+.bubble details[open] > summary:not([role]) {
+    color: #ffffffbb;
+}
+
+.bubble table {
+    --pico-table-border-color: #ffffff33;
+    margin: 0;
+}
+
+/* Numbers */
+
+.figures {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2.5rem 2rem;
+    margin: 0;
+    padding: clamp(2rem, 5vw, 4rem) var(--side);
+}
+
+.figures dt {
+    font-weight: 700;
+}
+
+.figures dd {
+    margin: 0;
+    color: var(--soft);
+}
+
+.figures dt + dd {
+    color: var(--ink);
+    font-size: clamp(1.5rem, 3.5vw, 2.25rem);
+    font-weight: 600;
+    line-height: 1.25;
+}
+
+/* Messages as they arrive, and next to them the numbers */
+
+.with-feed {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 2.5rem clamp(2rem, 5vw, 5rem);
+    align-items: start;
+    padding: clamp(2rem, 5vw, 4rem) var(--side);
+}
+
+.with-feed .figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 0;
+}
+
+.feed {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem 1rem;
+    padding: 0;
+}
+
+.feed > h2 {
+    margin: 0;
+    font-size: 1.5rem;
+}
+
+#feed-state {
+    margin: 0 0 0 auto;
+    color: var(--soft);
+    font-size: 0.875rem;
+}
+
+#feed-state::before {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-right: 0.5rem;
+    border-radius: 50%;
+    background: var(--soft);
+    content: "";
+}
+
+#feed-state.live::before {
+    background: var(--post);
+}
+
+#feed {
+    width: 100%;
+    margin: 0;
+    padding: 0;
+}
+
+#feed li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.75rem;
+    margin: 0;
+    padding: 0.75rem 0;
+    border-top: 1px solid var(--line);
+    list-style: none;
+    overflow-wrap: anywhere;
+}
+
+#feed li.new {
+    animation: arrive 2s ease-out;
+}
+
+@keyframes arrive {
+    from {
+        background: color-mix(in srgb, var(--link) 25%, transparent);
+    }
+}
+
+#feed .topic {
+    color: var(--link);
+    font-size: 0.875rem;
+    font-weight: 700;
+}
+
+#feed .priority {
+    color: var(--soft);
+    font-size: 0.875rem;
+}
+
+#feed .high {
+    color: var(--put);
+}
+
+#feed .urgent {
+    color: var(--delete);
+    font-weight: 700;
+}
+
+#feed time {
+    margin-left: auto;
+    color: var(--soft);
+    font-size: 0.875rem;
+}
+
+#feed strong,
+#feed p,
+#feed small,
+#feed a {
+    width: 100%;
+    margin: 0;
+}
+
+#feed p {
+    white-space: pre-line;
+}
+
+#feed small,
+#feed a {
+    font-size: 0.875rem;
+}
+
+#feed small {
+    color: var(--soft);
+}
+
+#feed:not(:empty) + .empty {
+    display: none;
+}
+
 /* The list of everything, and next to it everything */
+
+body > main,
+.columns {
+    flex: 1;
+}
 
 .columns {
     display: grid;
@@ -168,7 +442,7 @@ nav {
     position: sticky;
     top: 0;
     align-self: start;
-    max-height: 100vh;
+    max-height: calc(100vh - 2.5rem);
     padding: 2.5rem 0;
     overflow-y: auto;
     font-size: 0.9375rem;
@@ -318,12 +592,17 @@ td small {
 
 @media (max-width: 56rem) {
     body > header,
-    .columns {
+    .columns,
+    .with-feed {
         grid-template-columns: minmax(0, 1fr);
     }
 
     .columns {
         gap: 0;
+    }
+
+    .figures {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     /* Only the sections, in one row */
@@ -353,25 +632,25 @@ td small {
         padding: 1rem;
     }
 
-    tr {
+    .columns tr {
         display: block;
         padding: 0.75rem 0;
         border-bottom: 1px solid var(--line);
     }
 
-    th,
-    td {
+    .columns th,
+    .columns td {
         display: block;
         width: auto;
         padding: 0 0 0.25rem;
         border: 0;
     }
 
-    tr:last-child {
+    .columns tr:last-child {
         border-bottom: 0;
     }
 
-    th {
+    .columns th {
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;

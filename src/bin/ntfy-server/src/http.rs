@@ -283,6 +283,7 @@ pub fn serve(listener: &TcpListener, api: &Arc<Api>) {
 mod tests {
     use super::*;
     use crate::{
+        config::Feed,
         devices::Devices,
         documentation::Documentation,
         hub::{Hub, Outlets},
@@ -307,7 +308,7 @@ mod tests {
         let hub = Hub::new(Store::in_memory(), 1000, Outlets::default()).unwrap();
         let devices = Some(Arc::new(Devices::in_memory()));
         let documentation = Documentation::new("").unwrap();
-        let api = Arc::new(Api::new(hub, devices, icons, documentation));
+        let api = Arc::new(Api::new(hub, devices, icons, documentation, Feed::Off));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         thread::spawn(move || serve(&listener, &api));
